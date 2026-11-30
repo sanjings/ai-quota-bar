@@ -79,7 +79,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let controls = SettingsControls(
                 form: form,
                 target: self,
-                saveAction: #selector(saveClicked),
+                applyAction: #selector(applyClicked),
+                saveCloseAction: #selector(saveCloseClicked),
                 checkAction: #selector(checkClicked))
             self.controls = controls
             addSection(stack, title: "数据源", rows: [
@@ -120,11 +121,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 controls.updateStatus,
             ])
             let note = wrappingLabel(
-                "保存写入这份 config.json，下一轮刷新生效。关闭窗口不会保存。",
+                "「应用」和「保存并关闭」都写入这份 config.json，下一轮刷新生效。「应用」不关窗口。直接关掉不会保存。",
                 size: 12,
                 color: .secondaryLabelColor)
             stack.addArrangedSubview(note)
-            let bottom = NSStackView(views: [controls.saveButton, controls.status])
+            let bottom = NSStackView(views: [controls.applyButton, controls.saveCloseButton, controls.status])
             bottom.orientation = .horizontal
             bottom.alignment = .centerY
             bottom.spacing = 12
@@ -152,13 +153,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window?.setContentSize(NSSize(width: 440, height: height))
     }
 
-    @objc private func saveClicked() {
-        guard let controls else { return }
+    @objc private func applyClicked() {
+        _ = writeConfig()
+    }
+
+    @objc private func saveCloseClicked() {
+        guard writeConfig() else { return }
+        window?.close()
+    }
+
+    /// 校验通过才写入。失败时弹窗说明原因，调用方不要关窗口。
+    private func writeConfig() -> Bool {
+        guard let controls else { return false }
         let service = controls.service.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let claudeService = controls.claudeService.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !service.isEmpty, !claudeService.isEmpty else {
             showAlert("钥匙串服务名不能为空。")
-            return
+            return false
         }
         guard
             let low = requireNumber(controls.lowBalance, name: "低余额阈值"),
@@ -167,7 +178,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let danger = requireNumber(controls.danger, name: "危险"),
             let fetch = requireNumber(controls.cacheFetch, name: "网络数据源缓存"),
             let local = requireNumber(controls.cacheLocal, name: "本地数据源缓存")
-        else { return }
+        else { return false }
 
         let form = ConfigStore.Form(
             cursorEnabled: controls.cursor.state == .on,
@@ -191,10 +202,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             try ConfigStore.save(root, to: configPath)
         } catch {
             showAlert(error.localizedDescription)
-            return
+            return false
         }
         controls.status.stringValue = "已保存，下一轮刷新生效。"
         onSaved()
+        return true
     }
 
     @objc private func checkClicked() {
@@ -253,10 +265,11 @@ private final class SettingsControls {
     let notifications: NSButton
     let checkButton: NSButton
     let updateStatus: NSTextField
-    let saveButton: NSButton
+    let applyButton: NSButton
+    let saveCloseButton: NSButton
     let status: NSTextField
 
-    init(form: ConfigStore.Form, target: AnyObject, saveAction: Selector, checkAction: Selector) {
+    init(form: ConfigStore.Form, target: AnyObject, applyAction: Selector, saveCloseAction: Selector, checkAction: Selector) {
         cursor = checkbox("显示 Cursor", on: form.cursorEnabled)
         codex = checkbox("显示 ChatGPT", on: form.codexEnabled)
         deepseek = checkbox("显示 DeepSeek", on: form.deepseekEnabled)
@@ -275,9 +288,11 @@ private final class SettingsControls {
         checkButton = NSButton(title: "检查更新", target: target, action: checkAction)
         checkButton.bezelStyle = .rounded
         updateStatus = wrappingLabel("检查更新后会显示结果。", size: 12, color: .secondaryLabelColor)
-        saveButton = NSButton(title: "保存", target: target, action: saveAction)
-        saveButton.bezelStyle = .rounded
-        saveButton.keyEquivalent = "\r"
+        applyButton = NSButton(title: "应用", target: target, action: applyAction)
+        applyButton.bezelStyle = .rounded
+        saveCloseButton = NSButton(title: "保存并关闭", target: target, action: saveCloseAction)
+        saveCloseButton.bezelStyle = .rounded
+        saveCloseButton.keyEquivalent = "\r"
         status = NSTextField(labelWithString: "")
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor

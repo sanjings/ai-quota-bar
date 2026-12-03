@@ -1292,6 +1292,13 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                                  int(round(secondary_pct))),
             "color": COLOR[level(max(primary_pct, secondary_pct), warn, danger)],
         })
+    elif codex_menu and codex_err:
+        # 同 Cursor：读取失败时占位，避免菜单栏整列消失。
+        columns.append({
+            "label": "ChatGPT",
+            "value": "--",
+            "color": COLOR["danger"],
+        })
     claude_pcts = claude_primary_pcts(claude) if claude_menu else []
     if claude_menu and claude_pcts:
         columns.append({
@@ -1967,6 +1974,17 @@ def self_test():
     expect(shown["columns"][1]["color"] == COLOR["danger"], "较高的一格达到危险阈值")
     expect(any(column["label"] == "Cursor" and column["value"] == "--"
                for column in shown["columns"]), "Cursor 失败时仍占位")
+    codex_menu_only = deep_merge(cfg, {"codex": {"menu": True, "detail": False}})
+    codex_down = build_payload(
+        codex_menu_only, None, None, False, deepseek, None, False,
+        None, "未找到会话", False)
+    expect(any(column["label"] == "ChatGPT" and column["value"] == "--"
+               and column["color"] == COLOR["danger"]
+               for column in codex_down["columns"]),
+           "只开菜单栏且读取失败时 ChatGPT 仍占位：%r" % (
+               [(column["label"], column["value"]) for column in codex_down["columns"]],))
+    expect("ChatGPT Plus" not in _menu_blob(codex_down),
+           "详情关掉后，读取失败也不出现 ChatGPT 区块")
     expect(any(column["label"] == "DeepSeek" for column in shown["columns"]),
            "DeepSeek 不应被 Cursor 或 Claude 的状态影响")
     shown_blob = _menu_blob(shown)

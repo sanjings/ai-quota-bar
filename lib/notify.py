@@ -191,7 +191,7 @@ def _claude_window_alert(level_fn, metric, key, window, warn, danger):
         window.get("resetsAt") or 0, warn, danger)
 
 
-def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None):
+def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None, agy=None):
     """当前越线项。level_fn 必须是 report.level，百分比比较不在这里重写。
 
     合计、两个模型池、Grok Bot 各自一条。菜单栏那一列的颜色只用池子和
@@ -249,6 +249,16 @@ def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None):
                 model.get("key") or "claude.model", model, warn, danger))
         add(_claude_window_alert(
             level_fn, "额外用量", "claude.extra", claude.get("extra"), warn, danger))
+
+    if isinstance(agy, dict) and not agy.get("error"):
+        for bucket in agy.get("buckets") or []:
+            if not isinstance(bucket, dict) or bucket.get("usedPct") is None:
+                continue
+            bucket_id = str(bucket.get("id") or "额度")
+            add(_usage_alert(
+                level_fn, "Antigravity", str(bucket.get("label") or bucket_id),
+                "agy." + bucket_id,
+                bucket.get("usedPct"), bucket.get("resetsAt") or 0, warn, danger))
 
     add(_deepseek_alert(deepseek, low_balance))
     return alerts

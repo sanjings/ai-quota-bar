@@ -111,6 +111,7 @@ enum ConfigStore {
         var codexEnabled: Bool
         var deepseekEnabled: Bool
         var claudeEnabled: Bool
+        var agyEnabled: Bool
         var keychainService: String
         var claudeKeychainService: String
         var lowBalanceThreshold: NSNumber
@@ -130,6 +131,7 @@ enum ConfigStore {
             let codex = root["codex"] as? NSDictionary
             let deepseek = root["deepseek"] as? NSDictionary
             let claude = root["claude"] as? NSDictionary
+            let agy = root["agy"] as? NSDictionary
             let display = root["display"] as? NSDictionary
             let cache = display?["cacheSeconds"] as? NSDictionary
             let thresholds = root["thresholds"] as? NSDictionary
@@ -140,6 +142,7 @@ enum ConfigStore {
                 codexEnabled: readBool(codex?["enabled"], default: true),
                 deepseekEnabled: readBool(deepseek?["enabled"], default: true),
                 claudeEnabled: readBool(claude?["enabled"], default: true),
+                agyEnabled: readBool(agy?["enabled"], default: false),
                 keychainService: (deepseek?["keychainService"] as? String) ?? "deepseek-api-key",
                 claudeKeychainService: (claude?["keychainService"] as? String) ?? "claude-session-key",
                 lowBalanceThreshold: readNumber(deepseek?["lowBalanceThreshold"], default: 20),
@@ -165,6 +168,8 @@ enum ConfigStore {
             let claude = ConfigStore.child("claude", in: root)
             claude["enabled"] = claudeEnabled
             claude["keychainService"] = claudeKeychainService
+            let agy = ConfigStore.child("agy", in: root)
+            agy["enabled"] = agyEnabled
             let display = ConfigStore.child("display", in: root)
             display["showBars"] = showBars
             display["barWidth"] = barWidth

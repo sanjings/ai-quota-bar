@@ -88,6 +88,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 controls.codex,
                 controls.deepseek,
                 controls.claude,
+                controls.agy,
                 labeledRow("DeepSeek 钥匙串服务名", controls.service),
                 labeledRow("Claude 钥匙串服务名", controls.claudeService),
                 labeledRow("低余额阈值", controls.lowBalance),
@@ -103,7 +104,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             addSection(stack, title: "通知", rows: [
                 controls.notifications,
                 wrappingLabel(
-                    "沿用上面的「预警」「危险」和 DeepSeek「低余额阈值」，不另设数字。ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、DeepSeek 余额，达到预警或危险（余额低于阈值，或官方标记为已无法请求）时各发一条系统通知。同一阈值在同一次重置周期里只发一次；用量掉下去又在 30 分钟内回来，不重复提醒。把阈值调低并保存后，下一轮刷新会按新阈值再发。关掉开关就不再发。通知失败时菜单栏照常更新。",
+                    "沿用上面的「预警」「危险」和 DeepSeek「低余额阈值」，不另设数字。ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额，达到预警或危险（余额低于阈值，或官方标记为已无法请求）时各发一条系统通知。同一阈值在同一次重置周期里只发一次；用量掉下去又在 30 分钟内回来，不重复提醒。把阈值调低并保存后，下一轮刷新会按新阈值再发。关掉开关就不再发。通知失败时菜单栏照常更新。",
                     size: 12,
                     color: .secondaryLabelColor),
             ])
@@ -185,6 +186,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             codexEnabled: controls.codex.state == .on,
             deepseekEnabled: controls.deepseek.state == .on,
             claudeEnabled: controls.claude.state == .on,
+            agyEnabled: controls.agy.state == .on,
             keychainService: service,
             claudeKeychainService: claudeService,
             lowBalanceThreshold: low,
@@ -252,6 +254,7 @@ private final class SettingsControls {
     let codex: NSButton
     let deepseek: NSButton
     let claude: NSButton
+    let agy: NSButton
     let service: NSTextField
     let claudeService: NSTextField
     let lowBalance: NSTextField
@@ -274,6 +277,7 @@ private final class SettingsControls {
         codex = checkbox("显示 ChatGPT", on: form.codexEnabled)
         deepseek = checkbox("显示 DeepSeek", on: form.deepseekEnabled)
         claude = checkbox("显示 Claude", on: form.claudeEnabled)
+        agy = checkbox("显示 Antigravity", on: form.agyEnabled)
         service = editor(form.keychainService)
         claudeService = editor(form.claudeKeychainService)
         lowBalance = editor(ConfigStore.formatNumber(form.lowBalanceThreshold))

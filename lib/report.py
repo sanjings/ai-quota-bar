@@ -19,6 +19,8 @@ import base64
 import hashlib
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import time
@@ -75,6 +77,16 @@ CLAUDE_SESSION_PREFIX = "sk-ant-sid"
 # 每个 turn 结束刷新一次。纯本地文件解析，无网络请求。
 CODEX_SESSIONS_DIR = os.path.join(HOME, ".codex", "sessions")
 CODEX_USAGE_URL = "https://chatgpt.com/settings/usage"
+# 只跑未改过的官方 agy。登录和请求都留在 agy 里，这里不读 OAuth。
+AGY_TIMEOUT = 30
+AGY_LABELS = (
+    ("gemini-5h", "Gemini 5h"),
+    ("gemini-weekly", "Gemini 7d"),
+    ("gemini-argon-wtu-weekly", "Argon 7d"),
+    ("3p-5h", "Claude 5h"),
+    ("3p-weekly", "Claude 7d"),
+)
+AGY_SETUP_HINT = "需要本机已安装并登录的官方 Antigravity"
 
 DEFAULT_CONFIG = {
     "cursor": {"enabled": True},
@@ -88,9 +100,10 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "keychainService": CLAUDE_KEYCHAIN_SERVICE,
     },
+    "agy": {"enabled": False},
     "display": {
         # 缓存 TTL 按获取方式分两档：fetch=走网络的 provider（Cursor/DeepSeek/Claude），
-        # local=纯本地读取的 provider（ChatGPT，扫 Codex 会话文件，成本≈0）。
+        # local=纯本地读取的 provider（ChatGPT 扫 Codex 会话文件，成本≈0）。
         # App 每 60s 调用一次：local 档必然过期 → 重读；fetch 档命中 → 不发请求。
         # 新增 provider 只需决定归哪档，App 侧无需感知。
         "cacheSeconds": {"fetch": 300, "local": 20},
@@ -951,6 +964,167 @@ def fetch_codex():
 
 
 # --------------------------------------------------------------------------
+# agy（官方 CLI 的 /usage，5 分钟一档）
+# --------------------------------------------------------------------------
+
+def apply_agy_reset(agy, now=None):
+    """两次查询之间窗口重置了，已用百分比按归零显示。"""
+    if not agy:
+        return agy
+    now = time.time() if now is None else now
+    out = dict(agy)
+    buckets = []
+    for item in agy.get("buckets") or []:
+        if not isinstance(item, dict):
+            continue
+        bucket = dict(item)
+        try:
+            resets_at = int(bucket.get("resetsAt") or 0)
+        except (TypeError, ValueError):
+            resets_at = 0
+        bucket["resetsAt"] = resets_at
+        if resets_at and now > resets_at and bucket.get("usedPct") is not None:
+            bucket["usedPct"] = 0.0
+        buckets.append(bucket)
+    out["buckets"] = buckets
+    return out
+
+
+def _agy_reset_epoch(value):
+    if not isinstance(value, str) or not value:
+        return 0
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if parsed.tzinfo is None:
+        return 0
+    return int(parsed.timestamp())
+
+
+def find_agy():
+    """登录项的 PATH 只有系统目录。官方安装在 ~/.local/bin，Homebrew 在另外两处。"""
+    candidates = []
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if directory:
+            candidates.append(os.path.join(directory, "agy"))
+    candidates.append(os.path.join(HOME, ".local", "bin", "agy"))
+    candidates.extend(("/opt/homebrew/bin/agy", "/usr/local/bin/agy"))
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def parse_agy_usage(stdout, now=None):
+    """解析 `agy --print /usage --output-format json`。不认识的桶丢掉。"""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        raise RuntimeError("没有返回额度")
+    if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+        raise RuntimeError("没有返回额度")
+    command = data.get("command") if isinstance(data.get("command"), dict) else {}
+    payload = command.get("data") if isinstance(command.get("data"), dict) else {}
+    groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
+    found = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        for bucket in group.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            bucket_id = bucket.get("id")
+            label = dict(AGY_LABELS).get(bucket_id)
+            if not label:
+                continue
+            fraction = bucket.get("remaining_fraction")
+            if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+                continue
+            fraction = min(1.0, max(0.0, float(fraction)))
+            item = {
+                "id": bucket_id,
+                "label": label,
+                "usedPct": (1.0 - fraction) * 100.0,
+            }
+            resets_at = _agy_reset_epoch(bucket.get("reset_time"))
+            if resets_at:
+                item["resetsAt"] = resets_at
+            found[bucket_id] = item
+    buckets = [found[bucket_id] for bucket_id, _label in AGY_LABELS if bucket_id in found]
+    if not buckets:
+        raise RuntimeError("没有返回额度")
+    return apply_agy_reset({"ts": time.time(), "buckets": buckets}, now)
+
+
+def _stop_agy(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+
+
+def _run_agy_usage(bin_path):
+    env = dict(os.environ)
+    env.pop("GEMINI_API_KEY", None)
+    env.pop("GOOGLE_GEMINI_BASE_URL", None)
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    proc = subprocess.Popen(
+        [bin_path, "--print", "/usage", "--output-format", "json"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=HOME,
+        start_new_session=True,
+    )
+    stdout = b""
+    stderr = b""
+    streams = [proc.stdout, proc.stderr]
+    deadline = time.time() + AGY_TIMEOUT
+    try:
+        while streams:
+            # 没登录时官方命令会打出登录链接并干等 60 秒。看到这行就停，链接不留下。
+            if b"authentication required" in (stdout + stderr).lower():
+                raise CredentialError("未登录")
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise RuntimeError("查询超时")
+            ready, _, _ = select.select(streams, [], [], remaining)
+            for stream in ready:
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    streams.remove(stream)
+                elif stream is proc.stdout:
+                    stdout += chunk
+                else:
+                    stderr += chunk
+        if b"authentication required" in (stdout + stderr).lower():
+            raise CredentialError("未登录")
+        proc.wait(timeout=max(0.0, deadline - time.time()))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("查询超时")
+    finally:
+        if proc.poll() is None:
+            _stop_agy(proc)
+        proc.stdout.close()
+        proc.stderr.close()
+    if proc.returncode != 0:
+        raise RuntimeError("没有返回额度")
+    return stdout.decode("utf-8", "replace")
+
+
+def fetch_agy(run=None):
+    if run is None:
+        bin_path = find_agy()
+        if not bin_path:
+            raise RuntimeError("未安装")
+        run = lambda: _run_agy_usage(bin_path)
+    return parse_agy_usage(run())
+
+
+# --------------------------------------------------------------------------
 # 格式化
 # --------------------------------------------------------------------------
 
@@ -1081,6 +1255,7 @@ def short_reason(text):
     text = (text or "").strip()
     # 去掉数据源名字：避免「Cursor 不可用 · 未配置 Cursor token」这种重复
     text = text.replace("Cursor ", "").replace("DeepSeek ", "").replace("Claude ", "")
+    text = text.replace("Antigravity ", "")
     for sep in ("（", "(", "："):
         if sep in text:
             text = text.split(sep)[0]
@@ -1090,7 +1265,8 @@ def short_reason(text):
 def build_payload(cfg, cursor, cursor_err, cursor_stale,
                   deepseek, deepseek_err, deepseek_stale,
                   codex, codex_err, codex_stale,
-                  claude=None, claude_err=None, claude_stale=False):
+                  claude=None, claude_err=None, claude_stale=False,
+                  agy=None, agy_err=None, agy_stale=False):
     """结构化输出：菜单栏多列、下拉菜单结构，均由原生 App 按本格式渲染。"""
     warn = float(cfg["thresholds"]["warn"])
     danger = float(cfg["thresholds"]["danger"])
@@ -1120,6 +1296,19 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     elif claude_on and (claude_err or (claude or {}).get("error")):
         columns.append({
             "label": "Claude",
+            "value": "--",
+            "color": COLOR["danger"],
+        })
+    if agy and agy.get("buckets"):
+        pcts = [bucket["usedPct"] for bucket in agy["buckets"]]
+        columns.append({
+            "label": "Antigravity",
+            "value": "\u200a/\u200a".join("%d%%" % int(round(pct)) for pct in pcts),
+            "color": COLOR[level(max(pcts), warn, danger)],
+        })
+    elif agy_err:
+        columns.append({
+            "label": "Antigravity",
             "value": "--",
             "color": COLOR["danger"],
         })
@@ -1291,6 +1480,38 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 menu.append(item("配置 Claude 密钥", action="configure-claude-key",
                                  service=claude_service))
 
+    if agy and agy.get("buckets"):
+        menu.append(separator())
+        tabs = [15, 125, 178]
+        menu.append({
+            "kind": "item", "mono": True, "tabs": tabs,
+            "segments": [{"text": "Antigravity", "color": None}],
+        })
+        for bucket in agy["buckets"]:
+            pct = bucket["usedPct"]
+            row = "\t%s\t%5.1f%%" % (bucket["label"], pct)
+            if show_bars:
+                row += "\t" + bar(pct, width)
+            menu.append(item(row, color=COLOR[level(pct, warn, danger)],
+                             mono=True, tabs=tabs))
+            resets_at = bucket.get("resetsAt") or 0
+            if resets_at:
+                menu.append(item(
+                    "\t重置时间  %s · %s" % (fmt_clock(resets_at),
+                                             countdown(resets_at * 1000,
+                                                       with_minutes=False)),
+                    color=COLOR["muted"], size=12, tabs=[15]))
+    elif agy_err:
+        menu.append(separator())
+        menu.append({
+            "kind": "item",
+            "segments": [
+                {"text": "Antigravity 不可用", "color": COLOR["danger"]},
+                {"text": " · " + short_reason(agy_err), "color": COLOR["muted"]},
+            ],
+        })
+        menu.append(sub(AGY_SETUP_HINT, color=COLOR["muted"], size=12))
+
     if cursor:
         menu.append(separator())
         models_pct = cursor.get("modelsPct", 0.0)
@@ -1441,7 +1662,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                              service=cfg["deepseek"]["keychainService"], tabs=[15]))
 
     menu.append(separator())
-    if cursor_stale or deepseek_stale or codex_stale or claude_stale:
+    if cursor_stale or deepseek_stale or codex_stale or claude_stale or agy_stale:
         menu.append(item("数据为缓存值（刷新失败）", color=COLOR["warn"], size=12))
     menu.append(item("前往 ChatGPT 用量面板", href=CODEX_USAGE_URL))
     menu.append(item("前往 Claude 用量面板", href=CLAUDE_USAGE_PAGE))
@@ -1452,7 +1673,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     # 字号与「前往 xxx」行一致（不指定 size，用系统默认）。
     # 时间用 muted 灰；「· 手动刷新」不给颜色——可点项的无色段由系统渲染，
     # hover 自动反白（见 main.swift buildMenu 的 segments 分支）
-    data_ts = latest_ts(cursor, deepseek, codex, claude if claude_on else None)
+    data_ts = latest_ts(cursor, deepseek, codex, claude if claude_on else None, agy)
     if data_ts is None:
         updated_text = "暂无数据"
     else:
@@ -1473,13 +1694,14 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         notify_on = notify.notifications_enabled(cfg)
         alert_list = notify.collect_alerts(
             cfg, cursor, deepseek, codex, level,
-            claude if claude_on else None)
+            claude if claude_on else None, agy)
     except Exception:
         alert_list = []
 
     return {
         "updatedAtEpoch": time.time(),
-        "stale": bool(cursor_stale or deepseek_stale or codex_stale or claude_stale),
+        "stale": bool(cursor_stale or deepseek_stale or codex_stale or claude_stale
+                      or agy_stale),
         "columns": columns,
         "menu": menu,
         "notificationsEnabled": notify_on,
@@ -1503,6 +1725,7 @@ def _menu_blob(payload):
 
 def self_test():
     """不联网、不读 Keychain。覆盖未配置、关闭数据源，以及单源失败不影响其它列。"""
+    global HOME
     failures = []
 
     def expect(condition, message):
@@ -1727,6 +1950,154 @@ def self_test():
     expect("周额度" in only_blob and "5小时额度" not in only_blob,
            "没有的 5 小时额度不应画出来")
 
+    missing_agy = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, "未安装", False)
+    agy_col = [column for column in missing_agy["columns"] if column["label"] == "Antigravity"]
+    missing_blob = _menu_blob(missing_agy)
+    expect(len(agy_col) == 1 and agy_col[0]["value"] == "--",
+           "没有 Antigravity 时列应占位：%r" % (agy_col,))
+    expect("Antigravity 不可用" in missing_blob and AGY_SETUP_HINT in missing_blob,
+           "没有 Antigravity 时应提示先登录：%s" % missing_blob)
+    expect("retrieveUserQuota" not in missing_blob and "status line" not in missing_blob,
+           "菜单不能引导去自己请求 Google：%s" % missing_blob)
+
+    sample = """{
+      "conversation_id": "secret-session", "status": "SUCCESS", "response": "secret reply",
+      "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+          {"id": "gemini-weekly", "remaining_fraction": 0.75, "reset_time": "2099-01-02T00:00:00Z"},
+          {"id": "gemini-5h", "remaining_fraction": 1, "reset_time": "2099-01-01T00:00:00Z"},
+          {"id": "gemini-argon-wtu-weekly", "remaining_fraction": 0.8, "reset_time": "2099-01-03T00:00:00Z"}
+        ]},
+        {"name": "Claude and GPT models", "buckets": [
+          {"id": "3p-weekly", "remaining_fraction": 0.1, "reset_time": "2099-01-04T00:00:00Z"},
+          {"id": "3p-5h", "remaining_fraction": 0, "reset_time": "2099-01-01T01:00:00Z"},
+          {"id": "future-bucket", "remaining_fraction": 0.5}
+        ]}
+      ]}}
+    }"""
+    parsed = parse_agy_usage(sample)
+    parsed_ids = [bucket["id"] for bucket in parsed["buckets"]]
+    parsed_used = [int(round(bucket["usedPct"])) for bucket in parsed["buckets"]]
+    expect(parsed_ids == ["gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly", "3p-5h", "3p-weekly"],
+           "额度桶顺序不对：%r" % (parsed_ids,))
+    expect(parsed_used == [0, 25, 20, 100, 90], "剩余比例应换成已用：%r" % (parsed_used,))
+    dumped = json.dumps(parsed)
+    expect("secret reply" not in dumped and "secret-session" not in dumped,
+           "解析结果不能带上回复或会话")
+    try:
+        parse_agy_usage('{"status":"SUCCESS","command":{"data":{"groups":[]}}}')
+        expect(False, "空额度应失败")
+    except RuntimeError as exc:
+        expect(str(exc) == "没有返回额度", "空额度的错误不对：%s" % exc)
+
+    past_iso = datetime.utcfromtimestamp(int(time.time()) - 10).strftime("%Y-%m-%dT%H:%M:%SZ")
+    reset = parse_agy_usage(json.dumps({
+        "status": "SUCCESS",
+        "command": {"data": {"groups": [{"buckets": [{
+            "id": "gemini-5h",
+            "remaining_fraction": 0.2,
+            "reset_time": past_iso,
+        }]}]}},
+    }))
+    expect(reset["buckets"][0]["usedPct"] == 0.0, "重置时刻已过应把已用归零")
+
+    shown_agy = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, parsed, None, False)
+    shown_agy_col = [column for column in shown_agy["columns"] if column["label"] == "Antigravity"]
+    expect(len(shown_agy_col) == 1 and shown_agy_col[0]["value"] ==
+           "0%\u200a/\u200a25%\u200a/\u200a20%\u200a/\u200a100%\u200a/\u200a90%",
+           "agy 菜单栏应是各桶已用百分比：%r" % (shown_agy_col,))
+    expect(shown_agy_col[0]["color"] == COLOR["danger"], "agy 较高的一格达到危险阈值")
+    agy_blob = _menu_blob(shown_agy)
+    expect("Gemini 5h" in agy_blob and "Claude 7d" in agy_blob and "future-bucket" not in agy_blob,
+           "下拉应使用额度名称并丢掉不认识的桶：%s" % agy_blob)
+    agy_keys = [item["key"] for item in shown_agy["alerts"]]
+    expect(agy_keys == ["agy.3p-5h", "agy.3p-weekly"],
+           "只提醒越线的 agy 额度桶：%r" % (agy_keys,))
+
+    import shutil
+    import tempfile
+    probe = tempfile.mkdtemp()
+    old_home = HOME
+    old_path = os.environ.get("PATH")
+    try:
+        local_bin = os.path.join(probe, ".local", "bin")
+        path_bin = os.path.join(probe, "path")
+        os.makedirs(local_bin)
+        os.makedirs(path_bin)
+        local_agy = os.path.join(local_bin, "agy")
+        path_agy = os.path.join(path_bin, "agy")
+        for path in (local_agy, path_agy):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(path, 0o755)
+        HOME = probe
+        os.environ["PATH"] = "/usr/bin" + os.pathsep + "/bin"
+        expect(find_agy() == local_agy,
+               "登录项 PATH 应找到官方安装：%s" % find_agy())
+        os.environ["PATH"] = path_bin + os.pathsep + "/usr/bin"
+        expect(find_agy() == path_agy,
+               "PATH 里的 agy 应优先于官方安装位置：%s" % find_agy())
+
+        waiting = os.path.join(probe, "waiting")
+        with open(waiting, "w", encoding="utf-8") as handle:
+            handle.write(
+                "#!/bin/sh\n"
+                "echo 'Authentication required. Please visit the URL to log in:' >&2\n"
+                "echo 'https://accounts.google.com/o/oauth2/auth?code=secret' >&2\n"
+                "/bin/sleep 30\n")
+        os.chmod(waiting, 0o755)
+        started = time.time()
+        try:
+            _run_agy_usage(waiting)
+            expect(False, "未登录应失败")
+        except CredentialError as exc:
+            expect(str(exc) == "未登录", "未登录的错误不对：%s" % exc)
+            expect("accounts.google.com" not in str(exc), "错误里不能带登录链接")
+            expect(time.time() - started < 5, "看到未登录应马上结束")
+        ok_bin = os.path.join(probe, "ok")
+        with open(ok_bin, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nprintf '%s\\n' '{\"status\":\"SUCCESS\"}'\n")
+        os.chmod(ok_bin, 0o755)
+        expect(_run_agy_usage(ok_bin).strip() == '{"status":"SUCCESS"}',
+               "正常输出应原样返回")
+        late_bin = os.path.join(probe, "late")
+        with open(late_bin, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho ok\nexec >&- 2>&-\n/bin/sleep 0.5\n")
+        os.chmod(late_bin, 0o755)
+        expect(_run_agy_usage(late_bin).strip() == "ok",
+               "先关输出再退出的进程不能被当成失败")
+        json_auth = os.path.join(probe, "json-auth")
+        with open(json_auth, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n"
+                         "echo '{\"status\":\"ERROR\",\"error\":\"authentication required\"}'\n"
+                         "exit 1\n")
+        os.chmod(json_auth, 0o755)
+        try:
+            _run_agy_usage(json_auth)
+            expect(False, "JSON 里的未登录应失败")
+        except CredentialError as exc:
+            expect(str(exc) == "未登录", "JSON 里的未登录错误不对：%s" % exc)
+        bad_bin = os.path.join(probe, "bad")
+        with open(bad_bin, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho boom >&2\nexit 1\n")
+        os.chmod(bad_bin, 0o755)
+        try:
+            _run_agy_usage(bad_bin)
+            expect(False, "非零退出应失败")
+        except RuntimeError as exc:
+            expect(str(exc) == "没有返回额度", "非零退出的错误不对：%s" % exc)
+    finally:
+        HOME = old_home
+        if old_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = old_path
+        shutil.rmtree(probe)
+
     if failures:
         sys.stderr.write("\n".join(failures) + "\n")
         return 1
@@ -1766,8 +2137,8 @@ def main():
     now = time.time()
     ttl = cfg["display"]["cacheSeconds"]
 
-    # 每个 provider 独立判定新鲜度：fetch 档（网络）TTL 长，local 档（ChatGPT
-    # 扫本地文件）TTL 短。App 每 60s 调用一次时 fetch 档命中缓存不发请求。
+    # 每个 provider 独立判定新鲜度：fetch 档（网络，含 agy 的 /usage）TTL 长，
+    # local 档（ChatGPT 扫本地文件）TTL 短。App 每 60s 调用一次时 fetch 档命中缓存不发请求。
     def is_fresh(key, local=False):
         cached = state.get(key) or {}
         # 带 error 的条目一律不算新鲜：它不是"成功的取数结果"，缓存它会让
@@ -1777,7 +2148,8 @@ def main():
         # 网络缓存只在「还是同一份凭证」时有效。Keychain 被删、换掉或读失败
         # 时必须立刻重取，否则 TTL 内会一直显示上一份成功数字。
         # 同一份凭证被服务端 401 拒绝，要等这次缓存过期后的下一次请求才能发现。
-        if not local:
+        # agy 的登录留在官方 CLI 里，这里没有凭证可比。
+        if not local and key != "agy":
             if key == "cursor":
                 current = current_cred_id(read_cursor_token)
             elif key == "claude":
@@ -1808,8 +2180,23 @@ def main():
     codex, codex_err, codex_stale, drop_codex = resolve(
         bool(cfg["codex"]["enabled"]), fetch_codex, state.get("codex"),
         is_fresh("codex", local=True))
+    # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
+    agy_failed = state.get("agyFailed") or {}
+    if cfg["agy"]["enabled"] and now - float(agy_failed.get("ts") or 0) < ttl["fetch"]:
+        agy = state.get("agy")
+        agy_err, agy_stale, drop_agy = agy_failed["error"], agy is not None, False
+    else:
+        agy, agy_err, agy_stale, drop_agy = resolve(
+            bool(cfg["agy"]["enabled"]), fetch_agy, state.get("agy"),
+            is_fresh("agy"))
+        # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
+        if agy_err and agy_err != "未安装":
+            state["agyFailed"] = {"ts": now, "error": agy_err}
+        else:
+            state.pop("agyFailed", None)
     # 缓存命中路径也要过重置推断（否则 TTL 内仍显示过期百分比）
     codex = apply_reset_inference(codex)
+    agy = apply_agy_reset(agy)
 
     # 凭证失效时丢掉旧缓存。网络失败才保留上一次成功数据，供降级显示。
     # 带 error 的结果（如未配置密钥）不写入，避免挡住刚配好的凭证。
@@ -1817,7 +2204,8 @@ def main():
             ("cursor", cursor, drop_cursor),
             ("deepseek", deepseek, drop_deepseek),
             ("codex", codex, drop_codex),
-            ("claude", claude, drop_claude)):
+            ("claude", claude, drop_claude),
+            ("agy", agy, drop_agy)):
         if drop:
             state.pop(key, None)
         elif data is not None and not data.get("error"):
@@ -1828,7 +2216,8 @@ def main():
     payload = build_payload(cfg, cursor, cursor_err, cursor_stale,
                             deepseek, deepseek_err, deepseek_stale,
                             codex, codex_err, codex_stale,
-                            claude, claude_err, claude_stale)
+                            claude, claude_err, claude_stale,
+                            agy, agy_err, agy_stale)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 

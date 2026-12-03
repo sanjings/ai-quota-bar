@@ -9,6 +9,9 @@
     "enabled": true,
     "keychainService": "claude-session-key"
   },
+  "agy": {
+    "enabled": false
+  },
   "deepseek": {
     "enabled": true,
     "keychainService": "deepseek-api-key",

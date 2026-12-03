@@ -24,10 +24,11 @@
 | DeepSeek | `https://api.deepseek.com/user/balance` | 你自己配置的 API Key | 每 5 分钟（有缓存） |
 | Claude 订阅用量 | `https://claude.ai/api/organizations`，然后 `https://claude.ai/api/organizations/{uuid}/usage` | 你自己配置的 `sessionKey`（Cookie，只发这一条） | 每 5 分钟（有缓存）。请求头还有 `Accept: application/json` 和 `User-Agent: AI-Quota-Bar` |
 | ChatGPT | **不联网** | — | 每 60 秒读一次本地文件 |
+| Antigravity | 本机官方 `agy --print /usage --output-format json` | 不读 OAuth，不自己请求 Google。登录和出站都在官方 Antigravity CLI 里。未登录时官方命令打出的登录链接不保存 | 每 5 分钟一次。登录项 PATH 找不到时再查 `~/.local/bin` 和 Homebrew。未登录马上结束该进程。超时 30 秒。未登录、超时或没有额度都等 5 分钟再试 |
 | 版本检查 | `https://api.github.com/repos/sanjings/ai-quota-bar/releases/latest` | 不带凭证。请求头是 Accept、User-Agent（`AI-Quota-Bar`）和 GitHub API 版本 | 启动时一次，之后每 6 小时。失败则跳过，不弹窗 |
 | 安装更新 | 该 Release 上的 `AI-Quota-Bar-<版本>-macos.zip` 与同名 `.sha256`（只跟随 `github.com` 和 GitHub 的发布文件域名） | 不带凭证。User-Agent 仍是 `AI-Quota-Bar` | 仅在设置里打开「允许立即安装」并点「立即更新」之后。校验失败不写安装目录 |
 
-额度接口之外，出站请求只有上面的公开版本查询，以及你明确开始安装时的那两个文件。没有别的出站请求。Claude 这一列不去 `api.anthropic.com`，也不为了探测额度去调用 Messages API。
+额度接口之外，本程序自己的出站请求只有上面的公开版本查询，以及你明确开始安装时的那两个文件。Antigravity 这一列不自己请求 Google，只启动本机官方 `agy`。Claude 这一列不去 `api.anthropic.com`，也不为了探测额度去调用 Messages API。
 
 ## 凭证存放位置
 

@@ -1,6 +1,6 @@
 # AI Quota Bar
 
-macOS 菜单栏常驻小组件，同时显示 **ChatGPT（Codex）订阅额度**、**Claude 订阅额度**、**Cursor 订阅额度双池**、**Grok Bot 独立周额度** 与 **DeepSeek 账户余额**。Grok Bot 和 Cursor 月度双池是两笔额度，共用同一条 Cursor token。账号有这笔周额度时，菜单栏对应列的标签是 **Cursor / Grok Bot**（斜线两侧是普通空格），数值是三格已用百分比；没有时标签仍是 **Cursor**，只有两格百分比。Claude 这一列是 claude.ai 的 5 小时与周额度，已用百分比，和 ChatGPT 同一套读法。
+macOS 菜单栏常驻小组件，同时显示 **ChatGPT（Codex）订阅额度**、**Claude 订阅额度**、**Antigravity 额度**、**Cursor 订阅额度双池**、**Grok Bot 独立周额度** 与 **DeepSeek 账户余额**。Grok Bot 和 Cursor 月度双池是两笔额度，共用同一条 Cursor token。账号有这笔周额度时，菜单栏对应列的标签是 **Cursor / Grok Bot**（斜线两侧是普通空格），数值是三格已用百分比；没有时标签仍是 **Cursor**，只有两格百分比。Claude 这一列是 claude.ai 的 5 小时与周额度，已用百分比，和 ChatGPT 同一套读法。
 
 ```
 ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，标签+数值两行显示
@@ -15,6 +15,7 @@ ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，�
 |---|---|
 | ChatGPT | 5 小时额度已用 / 周额度已用 |
 | Claude | 5 小时额度已用 / 周额度已用。只有一格有数据时，菜单栏只显示那一格 |
+| Antigravity | Gemini 5 小时 / Gemini 7 天 / Argon 7 天 / Claude 5 小时 / Claude 7 天的已用百分比。某一档没有时不显示 |
 | Cursor / Grok Bot | Cursor Models / Others Models / Grok Bot。没有独立的 Grok Bot 额度时，标题退回「Cursor」，数字只有前两个 |
 | DeepSeek | 账户余额（不是百分比） |
 
@@ -24,7 +25,7 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题仍是「ChatGPT Plus」。
 
-点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、DeepSeek 充值/赠送拆分、各服务用量面板直达链接。四个数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
+点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分、各服务用量面板直达链接。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 ---
 
@@ -119,6 +120,7 @@ pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar"
 | Grok Bot 一周额度 | `api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus` | 与 Cursor 同一条 Keychain token，不另配 | 旧套餐上的独立一周额度。有已用百分比时，菜单栏在 Models / Others 后再加一格。下拉里放在「重置倒计时」之后，自带「重置时间 · 倒计时」。没有额度或请求失败时省略，不影响 Cursor 双池 |
 | DeepSeek 余额 | `api.deepseek.com/user/balance`（官方公开接口） | macOS Keychain 中的 API Key | |
 | Claude 订阅用量 | `claude.ai/api/organizations`，再 `claude.ai/api/organizations/{uuid}/usage` | macOS Keychain 中的 `sessionKey`（默认 service `claude-session-key`） | 用量页用的未公开接口。已用百分比，不是 API 余额。见下文「配置 Claude 密钥」 |
+| Antigravity 额度 | 本机官方 `agy --print /usage --output-format json` | 无需另配。登录态留在官方 Antigravity | 每 5 分钟一次。不读 OAuth，不自己请求 Google。见下文「Antigravity 额度」 |
 
 **关于 Cursor 凭证的边界（重要）**：额度用的 token **不从 Cursor 内部存储读取，也不解密**。
 你自己从客户端取出，存进自己的 Keychain 条目，程序只读这一条。
@@ -157,18 +159,25 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 | `deepseek.lowBalanceThreshold` | `20.0` | 余额低于此值时预警（标红并给出充值链接） |
 | `claude.enabled` | `true` | 是否显示 Claude 订阅用量 |
 | `claude.keychainService` | `claude-session-key` | Keychain 条目的服务名 |
+| `agy.enabled` | `false` | 是否显示 Antigravity 额度。需要本机已登录官方 Antigravity CLI，默认关闭 |
 | `display.cacheSeconds.fetch` | `300` | 网络类数据源的缓存秒数 |
 | `display.cacheSeconds.local` | `20` | 本地类数据源（ChatGPT）的缓存秒数 |
 | `display.showBars` | `true` | 下拉菜单中是否显示进度条 |
 | `display.barWidth` | `8` | 进度条格数 |
 | `thresholds.warn` | `50.0` | 用量达到该百分比转为琥珀色，并作为额度通知的预警线 |
 | `thresholds.danger` | `80.0` | 用量达到该百分比转为红色，并作为额度通知的危险线 |
-| `notifications.enabled` | `true` | 为 true 时，ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、DeepSeek 余额达到上面的阈值（或官方标记为已无法请求）时，各发一条本机系统通知。同一阈值在同一重置周期只发一次；掉下去又在 30 分钟内回来不重复发。把阈值调低后，下一轮刷新按新阈值再判断。`false` 则不发。通知失败不影响菜单栏取数。Claude 不另设开关或阈值 |
+| `notifications.enabled` | `true` | 为 true 时，ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额达到上面的阈值（或官方标记为已无法请求）时，各发一条本机系统通知。同一阈值在同一重置周期只发一次；掉下去又在 30 分钟内回来不重复发。把阈值调低后，下一轮刷新按新阈值再判断。`false` 则不发。通知失败不影响菜单栏取数。Claude 不另设开关或阈值 |
 | `update.auto` | `false` | 为 true 时，菜单里的新版本可以下载、校验，确认后替换当前 Release 目录。默认关闭，只打开 Release 页面 |
 
-**刷新节奏**：App 每 60 秒调用一次取数脚本；网络类（Cursor 双池与 Grok Bot、DeepSeek、Claude）由 300 秒
-缓存挡住不重复发请求。Grok Bot 跟 Cursor 双池放在同一次结果里，共用这一档缓存。本地类（ChatGPT）每次重读（成本≈0）。新增数据源只需在
+**刷新节奏**：App 每 60 秒调用一次取数脚本；网络类（Cursor 双池与 Grok Bot、DeepSeek、Claude、Antigravity）由 300 秒
+缓存挡住不重复发请求。Grok Bot 跟 Cursor 双池放在同一次结果里，共用这一档缓存。Antigravity 到点才运行一次官方 `agy --print /usage`，超时 30 秒。本地类（ChatGPT）每次重读（成本≈0）。新增数据源只需在
 `lib/report.py` 中决定归 fetch 还是 local 档。
+
+### Antigravity 额度
+
+本机需要已登录的官方 Antigravity CLI（命令名是 `agy`）。官方安装包放在 `~/.local/bin`，Homebrew 放在 `/opt/homebrew/bin` 或 `/usr/local/bin`。菜单栏作为登录项启动时，PATH 里没有这些目录，程序会按这个顺序自己找。菜单栏每 5 分钟执行一次 `agy --print /usage --output-format json`。登录和向 Google 的请求都发生在这个官方命令里，本程序不读 OAuth，也不自己发请求。`/usage` 不返回套餐名。
+
+显示的是已用百分比：Gemini 5 小时、Gemini 7 天，有 Argon 每周额度时再加一档，以及 Claude 和 GPT 共用的 5 小时、7 天。不认识的额度桶不显示。没登录时这个命令会打出登录链接并干等，程序看到后马上结束它，链接不留下，这一列显示未登录。没装官方命令，或 30 秒内没有返回时，这一列显示不可用，其余照常。没装时下一分钟再查；其余失败等 5 分钟再试，所以登录后最多 5 分钟才会出数。默认关闭，在设置里勾选「显示 Antigravity」打开。
 
 ### 配置 DeepSeek 密钥
 
@@ -494,4 +503,4 @@ gh release upload v0.2.1 dist/AI-Quota-Bar-0.2.1-macos.zip dist/AI-Quota-Bar-0.2
 Cursor 的额度接口（月度双池，以及 Grok Bot 周额度 `GetSandUsageStatus`）为**未公开的逆向接口**，可能随上游版本变更而失效；
 ChatGPT 的额度数据依赖 Codex CLI 的本地会话记录格式，同样可能随版本变更；
 Claude 的订阅用量来自 claude.ai 用量页的未公开接口（`/api/organizations/{uuid}/usage`），同样可能变更。它不是 Admin API，也不是预付费余额；
-DeepSeek 余额接口为官方公开接口。程序已对字段做容错处理，取不到时降级显示而非崩溃。
+DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。程序已对字段做容错处理，取不到时降级显示而非崩溃。

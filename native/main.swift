@@ -45,6 +45,7 @@ private let scriptPath = locateScriptPath()
 // App 统一 60s 调一次脚本；真正按 provider 分频在 Python 侧完成：
 // 网络类（Cursor/DeepSeek/Claude）靠 300s 缓存挡住不重复发请求，
 // 本地类（ChatGPT 扫 Codex 会话文件）20s TTL 必然过期、每次重读，成本≈0。
+// Antigravity 走 fetch 档：每 5 分钟跑一次官方 `agy --print /usage`。
 private let refreshSeconds: TimeInterval = 60
 // 登录项会挂一整天。版本检查和 60 秒的额度刷新不是一条路径。
 private let releaseCheckInterval: TimeInterval = 6 * 60 * 60

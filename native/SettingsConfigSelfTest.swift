@@ -60,7 +60,8 @@ extension ConfigStore {
         let defaults = Form.read(from: empty)
         if !defaults.showBars || defaults.barWidth.intValue != 8
             || defaults.keychainService != "deepseek-api-key" || !defaults.codexEnabled
-            || !defaults.claudeEnabled || defaults.claudeKeychainService != "claude-session-key"
+            || !defaults.claudeEnabled || defaults.agyEnabled
+            || defaults.claudeKeychainService != "claude-session-key"
             || defaults.autoUpdate || !defaults.notificationsEnabled {
             throw SettingsConfigTestFailure(description: "缺省配置不正确")
         }
@@ -175,6 +176,7 @@ extension ConfigStore {
         assert cfg["claude"]["enabled"] is False
         assert cfg["claude"]["keychainService"] == "claude-session-key"
         assert cfg["claude"]["note"] == "keep-claude"
+        assert cfg["agy"]["enabled"] is False
         assert cfg["deepseek"]["keychainService"] == "deepseek-api-key"
         assert cfg["deepseek"]["lowBalanceThreshold"] == 20
         assert cfg["thresholds"]["warn"] == 50

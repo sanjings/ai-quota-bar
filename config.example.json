@@ -1,19 +1,29 @@
 {
   "cursor": {
-    "enabled": true
+    "enabled": true,
+    "menu": true,
+    "detail": true
   },
   "codex": {
-    "enabled": true
+    "enabled": true,
+    "menu": true,
+    "detail": true
   },
   "claude": {
     "enabled": true,
+    "menu": true,
+    "detail": true,
     "keychainService": "claude-session-key"
   },
   "agy": {
-    "enabled": false
+    "enabled": false,
+    "menu": false,
+    "detail": false
   },
   "deepseek": {
     "enabled": true,
+    "menu": true,
+    "detail": true,
     "keychainService": "deepseek-api-key",
     "lowBalanceThreshold": 20.0
   },

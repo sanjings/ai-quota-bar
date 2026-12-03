@@ -59,8 +59,10 @@ extension ConfigStore {
         }
         let defaults = Form.read(from: empty)
         if !defaults.showBars || defaults.barWidth.intValue != 8
-            || defaults.keychainService != "deepseek-api-key" || !defaults.codexEnabled
-            || !defaults.claudeEnabled || defaults.agyEnabled
+            || defaults.keychainService != "deepseek-api-key"
+            || !defaults.codexMenu || !defaults.codexDetail
+            || !defaults.claudeMenu || !defaults.claudeDetail
+            || defaults.agyMenu || defaults.agyDetail
             || defaults.claudeKeychainService != "claude-session-key"
             || defaults.autoUpdate || !defaults.notificationsEnabled {
             throw SettingsConfigTestFailure(description: "缺省配置不正确")
@@ -116,7 +118,8 @@ extension ConfigStore {
         try original.write(to: configURL, atomically: true, encoding: .utf8)
         let loaded = try load(from: configURL.path)
         var form = Form.read(from: loaded)
-        guard form.showBars, !form.codexEnabled, form.claudeEnabled else {
+        guard form.showBars, !form.codexMenu, !form.codexDetail,
+              form.claudeMenu, form.claudeDetail else {
             throw SettingsConfigTestFailure(description: "没有读到原配置")
         }
         form.showBars = false
@@ -128,7 +131,9 @@ extension ConfigStore {
         form.danger = try mustParse(formatNumber(form.danger))
         form.autoUpdate = true
         form.notificationsEnabled = false
-        form.claudeEnabled = false
+        form.cursorDetail = false
+        form.claudeMenu = false
+        form.claudeDetail = false
         form.write(into: loaded)
         try save(loaded, to: configURL.path)
 
@@ -171,12 +176,20 @@ extension ConfigStore {
         assert cfg["display"]["cacheSeconds"]["local"] == 20
         assert cfg["display"]["cacheSeconds"]["extra"] == 7
         assert cfg["cursor"]["enabled"] is True
+        assert cfg["cursor"]["menu"] is True
+        assert cfg["cursor"]["detail"] is False
         assert cfg["cursor"]["note"] == "keep"
         assert cfg["codex"]["enabled"] is False
+        assert cfg["codex"]["menu"] is False
+        assert cfg["codex"]["detail"] is False
         assert cfg["claude"]["enabled"] is False
+        assert cfg["claude"]["menu"] is False
+        assert cfg["claude"]["detail"] is False
         assert cfg["claude"]["keychainService"] == "claude-session-key"
         assert cfg["claude"]["note"] == "keep-claude"
         assert cfg["agy"]["enabled"] is False
+        assert cfg["agy"]["menu"] is False
+        assert cfg["agy"]["detail"] is False
         assert cfg["deepseek"]["keychainService"] == "deepseek-api-key"
         assert cfg["deepseek"]["lowBalanceThreshold"] == 20
         assert cfg["thresholds"]["warn"] == 50

@@ -107,11 +107,16 @@ enum ConfigStore {
     }
 
     struct Form {
-        var cursorEnabled: Bool
-        var codexEnabled: Bool
-        var deepseekEnabled: Bool
-        var claudeEnabled: Bool
-        var agyEnabled: Bool
+        var cursorMenu: Bool
+        var cursorDetail: Bool
+        var codexMenu: Bool
+        var codexDetail: Bool
+        var deepseekMenu: Bool
+        var deepseekDetail: Bool
+        var claudeMenu: Bool
+        var claudeDetail: Bool
+        var agyMenu: Bool
+        var agyDetail: Bool
         var keychainService: String
         var claudeKeychainService: String
         var lowBalanceThreshold: NSNumber
@@ -137,12 +142,22 @@ enum ConfigStore {
             let thresholds = root["thresholds"] as? NSDictionary
             let update = root["update"] as? NSDictionary
             let notifications = root["notifications"] as? NSDictionary
+            let cursorPlaces = readPlaces(cursor, defaultOn: true)
+            let codexPlaces = readPlaces(codex, defaultOn: true)
+            let deepseekPlaces = readPlaces(deepseek, defaultOn: true)
+            let claudePlaces = readPlaces(claude, defaultOn: true)
+            let agyPlaces = readPlaces(agy, defaultOn: false)
             return Form(
-                cursorEnabled: readBool(cursor?["enabled"], default: true),
-                codexEnabled: readBool(codex?["enabled"], default: true),
-                deepseekEnabled: readBool(deepseek?["enabled"], default: true),
-                claudeEnabled: readBool(claude?["enabled"], default: true),
-                agyEnabled: readBool(agy?["enabled"], default: false),
+                cursorMenu: cursorPlaces.0,
+                cursorDetail: cursorPlaces.1,
+                codexMenu: codexPlaces.0,
+                codexDetail: codexPlaces.1,
+                deepseekMenu: deepseekPlaces.0,
+                deepseekDetail: deepseekPlaces.1,
+                claudeMenu: claudePlaces.0,
+                claudeDetail: claudePlaces.1,
+                agyMenu: agyPlaces.0,
+                agyDetail: agyPlaces.1,
                 keychainService: (deepseek?["keychainService"] as? String) ?? "deepseek-api-key",
                 claudeKeychainService: (claude?["keychainService"] as? String) ?? "claude-session-key",
                 lowBalanceThreshold: readNumber(deepseek?["lowBalanceThreshold"], default: 20),
@@ -158,18 +173,18 @@ enum ConfigStore {
 
         func write(into root: NSMutableDictionary) {
             let cursor = ConfigStore.child("cursor", in: root)
-            cursor["enabled"] = cursorEnabled
+            writePlaces(cursorMenu, cursorDetail, into: cursor)
             let codex = ConfigStore.child("codex", in: root)
-            codex["enabled"] = codexEnabled
+            writePlaces(codexMenu, codexDetail, into: codex)
             let deepseek = ConfigStore.child("deepseek", in: root)
-            deepseek["enabled"] = deepseekEnabled
+            writePlaces(deepseekMenu, deepseekDetail, into: deepseek)
             deepseek["keychainService"] = keychainService
             deepseek["lowBalanceThreshold"] = lowBalanceThreshold
             let claude = ConfigStore.child("claude", in: root)
-            claude["enabled"] = claudeEnabled
+            writePlaces(claudeMenu, claudeDetail, into: claude)
             claude["keychainService"] = claudeKeychainService
             let agy = ConfigStore.child("agy", in: root)
-            agy["enabled"] = agyEnabled
+            writePlaces(agyMenu, agyDetail, into: agy)
             let display = ConfigStore.child("display", in: root)
             display["showBars"] = showBars
             display["barWidth"] = barWidth
@@ -184,6 +199,20 @@ enum ConfigStore {
             let notifications = ConfigStore.child("notifications", in: root)
             notifications["enabled"] = notificationsEnabled
         }
+    }
+
+    /// 没有 menu、detail 时两处都跟着 enabled。enabled 也没有就用 defaultOn。
+    private static func readPlaces(_ section: NSDictionary?, defaultOn: Bool) -> (Bool, Bool) {
+        let fallback = readBool(section?["enabled"], default: defaultOn)
+        let menu = section?["menu"] == nil ? fallback : readBool(section?["menu"], default: fallback)
+        let detail = section?["detail"] == nil ? fallback : readBool(section?["detail"], default: fallback)
+        return (menu, detail)
+    }
+
+    private static func writePlaces(_ menu: Bool, _ detail: Bool, into section: NSMutableDictionary) {
+        section["menu"] = menu
+        section["detail"] = detail
+        section["enabled"] = menu || detail
     }
 
     private static func readBool(_ value: Any?, default defaultValue: Bool) -> Bool {

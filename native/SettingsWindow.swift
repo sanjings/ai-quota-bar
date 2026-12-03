@@ -1,4 +1,4 @@
-// 菜单「设置…」打开的窗口。同时只保留一份；关掉之后再开会重新读文件。
+// 菜单「设置 Settings」打开的窗口。同时只保留一份；关掉之后再开会重新读文件。
 
 import Cocoa
 
@@ -84,11 +84,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 checkAction: #selector(checkClicked))
             self.controls = controls
             addSection(stack, title: "数据源", rows: [
-                controls.cursor,
-                controls.codex,
-                controls.deepseek,
-                controls.claude,
-                controls.agy,
+                sourceRow("Cursor", menu: controls.cursorMenu, detail: controls.cursorDetail),
+                sourceRow("ChatGPT", menu: controls.codexMenu, detail: controls.codexDetail),
+                sourceRow("DeepSeek", menu: controls.deepseekMenu, detail: controls.deepseekDetail),
+                sourceRow("Claude", menu: controls.claudeMenu, detail: controls.claudeDetail),
+                sourceRow("Antigravity", menu: controls.agyMenu, detail: controls.agyDetail),
                 labeledRow("DeepSeek 钥匙串服务名", controls.service),
                 labeledRow("Claude 钥匙串服务名", controls.claudeService),
                 labeledRow("低余额阈值", controls.lowBalance),
@@ -182,11 +182,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         else { return false }
 
         let form = ConfigStore.Form(
-            cursorEnabled: controls.cursor.state == .on,
-            codexEnabled: controls.codex.state == .on,
-            deepseekEnabled: controls.deepseek.state == .on,
-            claudeEnabled: controls.claude.state == .on,
-            agyEnabled: controls.agy.state == .on,
+            cursorMenu: controls.cursorMenu.state == .on,
+            cursorDetail: controls.cursorDetail.state == .on,
+            codexMenu: controls.codexMenu.state == .on,
+            codexDetail: controls.codexDetail.state == .on,
+            deepseekMenu: controls.deepseekMenu.state == .on,
+            deepseekDetail: controls.deepseekDetail.state == .on,
+            claudeMenu: controls.claudeMenu.state == .on,
+            claudeDetail: controls.claudeDetail.state == .on,
+            agyMenu: controls.agyMenu.state == .on,
+            agyDetail: controls.agyDetail.state == .on,
             keychainService: service,
             claudeKeychainService: claudeService,
             lowBalanceThreshold: low,
@@ -250,11 +255,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private final class SettingsControls {
-    let cursor: NSButton
-    let codex: NSButton
-    let deepseek: NSButton
-    let claude: NSButton
-    let agy: NSButton
+    let cursorMenu: NSButton
+    let cursorDetail: NSButton
+    let codexMenu: NSButton
+    let codexDetail: NSButton
+    let deepseekMenu: NSButton
+    let deepseekDetail: NSButton
+    let claudeMenu: NSButton
+    let claudeDetail: NSButton
+    let agyMenu: NSButton
+    let agyDetail: NSButton
     let service: NSTextField
     let claudeService: NSTextField
     let lowBalance: NSTextField
@@ -273,11 +283,16 @@ private final class SettingsControls {
     let status: NSTextField
 
     init(form: ConfigStore.Form, target: AnyObject, applyAction: Selector, saveCloseAction: Selector, checkAction: Selector) {
-        cursor = checkbox("显示 Cursor", on: form.cursorEnabled)
-        codex = checkbox("显示 ChatGPT", on: form.codexEnabled)
-        deepseek = checkbox("显示 DeepSeek", on: form.deepseekEnabled)
-        claude = checkbox("显示 Claude", on: form.claudeEnabled)
-        agy = checkbox("显示 Antigravity", on: form.agyEnabled)
+        cursorMenu = checkbox("菜单栏", on: form.cursorMenu)
+        cursorDetail = checkbox("详情", on: form.cursorDetail)
+        codexMenu = checkbox("菜单栏", on: form.codexMenu)
+        codexDetail = checkbox("详情", on: form.codexDetail)
+        deepseekMenu = checkbox("菜单栏", on: form.deepseekMenu)
+        deepseekDetail = checkbox("详情", on: form.deepseekDetail)
+        claudeMenu = checkbox("菜单栏", on: form.claudeMenu)
+        claudeDetail = checkbox("详情", on: form.claudeDetail)
+        agyMenu = checkbox("菜单栏", on: form.agyMenu)
+        agyDetail = checkbox("详情", on: form.agyDetail)
         service = editor(form.keychainService)
         claudeService = editor(form.claudeKeychainService)
         lowBalance = editor(ConfigStore.formatNumber(form.lowBalanceThreshold))
@@ -316,6 +331,18 @@ private func editor(_ value: String) -> NSTextField {
     field.translatesAutoresizingMaskIntoConstraints = false
     field.widthAnchor.constraint(equalToConstant: 180).isActive = true
     return field
+}
+
+private func sourceRow(_ title: String, menu: NSButton, detail: NSButton) -> NSStackView {
+    let label = NSTextField(labelWithString: title)
+    label.font = .systemFont(ofSize: 13)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.widthAnchor.constraint(equalToConstant: 110).isActive = true
+    let row = NSStackView(views: [label, menu, detail])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 16
+    return row
 }
 
 private func labeledRow(_ title: String, _ field: NSTextField) -> NSStackView {

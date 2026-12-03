@@ -69,14 +69,12 @@ DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 # 凭证是用户从浏览器复制的 sessionKey，不是 sk-ant-api / sk-ant-admin。
 CLAUDE_ORGS_URL = "https://claude.ai/api/organizations"
 CLAUDE_USAGE_URL = "https://claude.ai/api/organizations/%s/usage"
-CLAUDE_USAGE_PAGE = "https://claude.ai/settings/usage"
 CLAUDE_KEYCHAIN_SERVICE = "claude-session-key"
 CLAUDE_SESSION_PREFIX = "sk-ant-sid"
 
 # Codex CLI 会话记录目录：订阅额度数据（rate_limits）写在 rollout jsonl 里，
 # 每个 turn 结束刷新一次。纯本地文件解析，无网络请求。
 CODEX_SESSIONS_DIR = os.path.join(HOME, ".codex", "sessions")
-CODEX_USAGE_URL = "https://chatgpt.com/settings/usage"
 # 只跑未改过的官方 agy。登录和请求都留在 agy 里，这里不读 OAuth。
 AGY_TIMEOUT = 30
 AGY_LABELS = (
@@ -819,11 +817,15 @@ def fetch_claude(service):
     return parsed
 
 
-def claude_enabled(cfg):
-    section = cfg.get("claude") if isinstance(cfg, dict) else None
-    if not isinstance(section, dict) or "enabled" not in section:
-        return True
-    return bool(section.get("enabled"))
+def source_places(cfg, key, default=True):
+    """返回 (菜单栏, 详情)。旧配置只有 enabled 时，两处跟着它。"""
+    section = cfg.get(key) if isinstance(cfg, dict) else None
+    if not isinstance(section, dict):
+        section = {}
+    fallback = bool(section["enabled"]) if "enabled" in section else default
+    menu = bool(section["menu"]) if "menu" in section else fallback
+    detail = bool(section["detail"]) if "detail" in section else fallback
+    return menu, detail
 
 
 def claude_service_name(cfg):
@@ -1273,10 +1275,15 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     low_balance = float(cfg["deepseek"]["lowBalanceThreshold"])
     width = int(cfg["display"]["barWidth"])
     show_bars = bool(cfg["display"]["showBars"])
+    cursor_menu, cursor_detail = source_places(cfg, "cursor")
+    codex_menu, codex_detail = source_places(cfg, "codex")
+    deepseek_menu, deepseek_detail = source_places(cfg, "deepseek")
+    claude_menu, claude_detail = source_places(cfg, "claude")
+    agy_menu, agy_detail = source_places(cfg, "agy", default=False)
 
     # ---------- 菜单栏多行标题 ----------
     columns = []
-    if codex:
+    if codex_menu and codex:
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
         columns.append({
@@ -1285,34 +1292,50 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                                  int(round(secondary_pct))),
             "color": COLOR[level(max(primary_pct, secondary_pct), warn, danger)],
         })
-    claude_on = claude_enabled(cfg)
-    claude_pcts = claude_primary_pcts(claude) if claude_on else []
-    if claude_on and claude_pcts:
+    elif codex_menu and codex_err:
+        # 同 Cursor：读取失败时占位，避免菜单栏整列消失。
+        columns.append({
+            "label": "ChatGPT",
+            "value": "--",
+            "color": COLOR["danger"],
+        })
+    claude_pcts = claude_primary_pcts(claude) if claude_menu else []
+    if claude_menu and claude_pcts:
         columns.append({
             "label": "Claude",
             "value": claude_column_value(claude_pcts),
             "color": COLOR[level(max(claude_pcts), warn, danger)],
         })
-    elif claude_on and (claude_err or (claude or {}).get("error")):
+    elif claude_menu and (claude_err or (claude or {}).get("error")):
         columns.append({
             "label": "Claude",
             "value": "--",
             "color": COLOR["danger"],
         })
-    if agy and agy.get("buckets"):
-        pcts = [bucket["usedPct"] for bucket in agy["buckets"]]
-        columns.append({
-            "label": "Antigravity",
-            "value": "\u200a/\u200a".join("%d%%" % int(round(pct)) for pct in pcts),
-            "color": COLOR[level(max(pcts), warn, danger)],
-        })
-    elif agy_err:
+    if agy_menu and agy and agy.get("buckets"):
+        by_id = {bucket.get("id"): bucket.get("usedPct") for bucket in agy["buckets"]}
+        pcts = []
+        for bucket_id in ("gemini-5h", "gemini-weekly"):
+            pct = by_id.get(bucket_id)
+            if pct is None:
+                continue
+            try:
+                pcts.append(float(pct))
+            except (TypeError, ValueError):
+                continue
+        if pcts:
+            columns.append({
+                "label": "Antigravity",
+                "value": "\u200a/\u200a".join("%d%%" % int(round(pct)) for pct in pcts),
+                "color": COLOR[level(max(pcts), warn, danger)],
+            })
+    elif agy_menu and agy_err:
         columns.append({
             "label": "Antigravity",
             "value": "--",
             "color": COLOR["danger"],
         })
-    if cursor:
+    if cursor_menu and cursor:
         models_pct = cursor.get("modelsPct", 0.0)
         other_pct = cursor.get("otherPct", 0.0)
         grok_pct = (cursor.get("grok") or {}).get("pct")
@@ -1327,7 +1350,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "value": value,
             "color": COLOR[level(level_pct, warn, danger)],
         })
-    elif cfg["cursor"]["enabled"] and cursor_err:
+    elif cursor_menu and cursor_err:
         # 凭证缺失/失效：显示占位符而不是空着——菜单栏上少一整列会让人以为
         # 是程序坏了；但也不给出任何看着像真实额度的数字。
         columns.append({
@@ -1339,13 +1362,13 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     # 余额告警有两个来源：低于阈值（可继续用但该充值），以及官方 is_available
     # 明确为 false（余额已不足以发起请求）。后者比阈值更权威，两者都要显示成异常色。
     ds_low, ds_unavailable = deepseek_balance_state(deepseek, low_balance)
-    if deepseek and deepseek.get("total"):
+    if deepseek_menu and deepseek and deepseek.get("total"):
         columns.append({
             "label": "DeepSeek",
             "value": "%s%s" % (currency_symbol(deepseek.get("currency")), deepseek["total"]),
             "color": COLOR["danger"] if (ds_low or ds_unavailable) else COLOR["ok"],
         })
-    elif cfg["deepseek"]["enabled"] and (deepseek_err or (deepseek or {}).get("error")):
+    elif deepseek_menu and (deepseek_err or (deepseek or {}).get("error")):
         # 同 Cursor：不可用时给占位符，避免整列消失被误判为程序故障
         columns.append({
             "label": "DeepSeek",
@@ -1395,7 +1418,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     def separator():
         return {"kind": "sep"}
 
-    if codex:
+    if codex_detail and codex:
         menu.append(separator())
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
@@ -1422,12 +1445,12 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                              countdown(resets_at * 1000,
                                                        with_minutes=False)),
                     color=COLOR["muted"], size=12, tabs=[15]))
-    elif codex_err:
+    elif codex_detail and codex_err:
         menu.append(separator())
         menu.append(item("ChatGPT Plus 读取失败", color=COLOR["danger"]))
         menu.append(sub(codex_err, color=COLOR["muted"], size=12))
 
-    if claude_on:
+    if claude_detail:
         claude_service = claude_service_name(cfg)
         claude_rows = []
         if isinstance(claude, dict) and not claude.get("error"):
@@ -1480,7 +1503,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 menu.append(item("配置 Claude 密钥", action="configure-claude-key",
                                  service=claude_service))
 
-    if agy and agy.get("buckets"):
+    if agy_detail and agy and agy.get("buckets"):
         menu.append(separator())
         tabs = [15, 125, 178]
         menu.append({
@@ -1501,7 +1524,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                              countdown(resets_at * 1000,
                                                        with_minutes=False)),
                     color=COLOR["muted"], size=12, tabs=[15]))
-    elif agy_err:
+    elif agy_detail and agy_err:
         menu.append(separator())
         menu.append({
             "kind": "item",
@@ -1512,7 +1535,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         })
         menu.append(sub(AGY_SETUP_HINT, color=COLOR["muted"], size=12))
 
-    if cursor:
+    if cursor_detail and cursor:
         menu.append(separator())
         models_pct = cursor.get("modelsPct", 0.0)
         other_pct = cursor.get("otherPct", 0.0)
@@ -1604,7 +1627,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "tabs": [15],
             "segments": segments,
         })
-    elif cursor_err:
+    elif cursor_detail and cursor_err:
         menu.append(separator())
         # 两行说清：标题行带简短原因，第二行是唯一可点的动作。
         # 两行都不缩进（不用 sub），左边缘与相邻区块对齐。
@@ -1617,7 +1640,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         })
         menu.append(item("配置 Cursor token", action="configure-cursor-token"))
 
-    if cfg["deepseek"]["enabled"]:
+    if deepseek_detail:
         menu.append(separator())
         # 两种"凭证不可用"合并展示：fetch 抛错（deepseek is None）与 fetch 返回
         # 带 error 的字典（Keychain 未配置）。两处文案与入口保持一致。
@@ -1662,18 +1685,26 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                              service=cfg["deepseek"]["keychainService"], tabs=[15]))
 
     menu.append(separator())
-    if cursor_stale or deepseek_stale or codex_stale or claude_stale or agy_stale:
+    stale = bool(
+        (cursor_menu or cursor_detail) and cursor_stale
+        or (deepseek_menu or deepseek_detail) and deepseek_stale
+        or (codex_menu or codex_detail) and codex_stale
+        or (claude_menu or claude_detail) and claude_stale
+        or (agy_menu or agy_detail) and agy_stale)
+    if stale:
         menu.append(item("数据为缓存值（刷新失败）", color=COLOR["warn"], size=12))
-    menu.append(item("前往 ChatGPT 用量面板", href=CODEX_USAGE_URL))
-    menu.append(item("前往 Claude 用量面板", href=CLAUDE_USAGE_PAGE))
-    menu.append(item("前往 Cursor 用量面板",
-                     href="https://cursor.com/dashboard?tab=spending"))
-    menu.append(item("前往 DeepSeek 用量面板", href="https://platform.deepseek.com/usage"))
     # 刷新与上次更新时间合并为页脚一行：整行可点击触发刷新。
-    # 字号与「前往 xxx」行一致（不指定 size，用系统默认）。
     # 时间用 muted 灰；「· 手动刷新」不给颜色——可点项的无色段由系统渲染，
     # hover 自动反白（见 main.swift buildMenu 的 segments 分支）
-    data_ts = latest_ts(cursor, deepseek, codex, claude if claude_on else None, agy)
+    def shown(menu, detail, data):
+        return data if menu or detail else None
+
+    data_ts = latest_ts(
+        shown(cursor_menu, cursor_detail, cursor),
+        shown(deepseek_menu, deepseek_detail, deepseek),
+        shown(codex_menu, codex_detail, codex),
+        shown(claude_menu, claude_detail, claude),
+        shown(agy_menu, agy_detail, agy))
     if data_ts is None:
         updated_text = "暂无数据"
     else:
@@ -1693,15 +1724,19 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         import notify
         notify_on = notify.notifications_enabled(cfg)
         alert_list = notify.collect_alerts(
-            cfg, cursor, deepseek, codex, level,
-            claude if claude_on else None, agy)
+            cfg,
+            shown(cursor_menu, cursor_detail, cursor),
+            shown(deepseek_menu, deepseek_detail, deepseek),
+            shown(codex_menu, codex_detail, codex),
+            level,
+            shown(claude_menu, claude_detail, claude),
+            shown(agy_menu, agy_detail, agy))
     except Exception:
         alert_list = []
 
     return {
         "updatedAtEpoch": time.time(),
-        "stale": bool(cursor_stale or deepseek_stale or codex_stale or claude_stale
-                      or agy_stale),
+        "stale": stale,
         "columns": columns,
         "menu": menu,
         "notificationsEnabled": notify_on,
@@ -1733,10 +1768,14 @@ def self_test():
             failures.append(message)
 
     cfg = deep_merge(DEFAULT_CONFIG, {})
-    expect(claude_enabled(cfg) is True, "缺省应显示 Claude")
+    expect(source_places(cfg, "claude") == (True, True), "缺省 Claude 两处都显示")
     expect(claude_service_name(cfg) == CLAUDE_KEYCHAIN_SERVICE, "缺省钥匙串服务名不对")
-    expect(claude_enabled({"claude": {"enabled": False}}) is False, "enabled false 应关闭")
-    expect(claude_enabled({}) is True, "没有 claude 段时按打开处理")
+    expect(source_places({"claude": {"enabled": False}}, "claude") == (False, False),
+           "旧的 enabled false 两处都关")
+    expect(source_places({}, "claude") == (True, True), "没有 claude 段时按打开处理")
+    expect(source_places({"claude": {"enabled": True, "menu": False, "detail": True}}, "claude")
+           == (False, True), "menu 和 detail 各自生效")
+    expect(source_places({}, "agy", default=False) == (False, False), "agy 缺省两处都关")
     expect(claude_service_name({"claude": {"keychainService": "  custom  "}}) == "custom",
            "钥匙串服务名应去掉空白")
 
@@ -1882,7 +1921,8 @@ def self_test():
     expect("Claude 不可用" in blob and "未配置密钥" in blob and "configure-claude-key" in blob,
            "未配置提示或入口不对：%s" % blob)
     expect("ChatGPT Plus" in blob and "余额" in blob, "未配置 Claude 时其它区块应还在")
-    expect(CLAUDE_USAGE_PAGE in blob, "下拉应有 Claude 用量页")
+    expect("用量面板" not in blob and "settings/usage" not in blob,
+           "用量页不在数据源区块里：%s" % blob)
 
     off = deep_merge(cfg, {"claude": {"enabled": False}})
     hidden = build_payload(
@@ -1899,8 +1939,21 @@ def self_test():
                    for entry in hidden["menu"]
                    for segment in (entry.get("segments") or [])),
            "关掉之后不能再出现 Claude 标题")
-    expect("ChatGPT Plus" in hidden_blob and CLAUDE_USAGE_PAGE in hidden_blob,
-           "关掉 Claude 不应拿掉其它区块和用量页链接")
+    expect("ChatGPT Plus" in hidden_blob and "settings/usage" not in hidden_blob,
+           "关掉 Claude 只拿掉它自己的区块：%s" % hidden_blob)
+    detail_only = deep_merge(cfg, {"claude": {"menu": False, "detail": True}})
+    detail_payload = build_payload(
+        detail_only, None, None, False, deepseek, None, False, codex, None, False,
+        {"session": {"pct": 60, "resetsAt": 111}, "week": {"pct": 91, "resetsAt": 222},
+         "models": [], "extra": None},
+        None, False)
+    expect("Claude" not in [column["label"] for column in detail_payload["columns"]],
+           "只开详情时菜单栏不出现 Claude")
+    detail_blob = _menu_blob(detail_payload)
+    expect("5小时额度" in detail_blob and "settings/usage" not in detail_blob,
+           "只开详情时下拉还在：%s" % detail_blob)
+    expect(any(item["key"] == "claude.week" for item in detail_payload["alerts"]),
+           "只开详情时仍通知：%r" % (detail_payload["alerts"],))
     expect(all(item["key"].startswith("codex.") for item in hidden["alerts"]),
            "关掉之后不能再为 Claude 产生通知：%r" % (hidden["alerts"],))
 
@@ -1921,6 +1974,17 @@ def self_test():
     expect(shown["columns"][1]["color"] == COLOR["danger"], "较高的一格达到危险阈值")
     expect(any(column["label"] == "Cursor" and column["value"] == "--"
                for column in shown["columns"]), "Cursor 失败时仍占位")
+    codex_menu_only = deep_merge(cfg, {"codex": {"menu": True, "detail": False}})
+    codex_down = build_payload(
+        codex_menu_only, None, None, False, deepseek, None, False,
+        None, "未找到会话", False)
+    expect(any(column["label"] == "ChatGPT" and column["value"] == "--"
+               and column["color"] == COLOR["danger"]
+               for column in codex_down["columns"]),
+           "只开菜单栏且读取失败时 ChatGPT 仍占位：%r" % (
+               [(column["label"], column["value"]) for column in codex_down["columns"]],))
+    expect("ChatGPT Plus" not in _menu_blob(codex_down),
+           "详情关掉后，读取失败也不出现 ChatGPT 区块")
     expect(any(column["label"] == "DeepSeek" for column in shown["columns"]),
            "DeepSeek 不应被 Cursor 或 Claude 的状态影响")
     shown_blob = _menu_blob(shown)
@@ -1950,8 +2014,9 @@ def self_test():
     expect("周额度" in only_blob and "5小时额度" not in only_blob,
            "没有的 5 小时额度不应画出来")
 
+    agy_on = deep_merge(cfg, {"agy": {"enabled": True}})
     missing_agy = build_payload(
-        cfg, None, None, False, None, None, False, None, None, False,
+        agy_on, None, None, False, None, None, False, None, None, False,
         None, None, False, None, "未安装", False)
     agy_col = [column for column in missing_agy["columns"] if column["label"] == "Antigravity"]
     missing_blob = _menu_blob(missing_agy)
@@ -2004,13 +2069,28 @@ def self_test():
     expect(reset["buckets"][0]["usedPct"] == 0.0, "重置时刻已过应把已用归零")
 
     shown_agy = build_payload(
-        cfg, None, None, False, None, None, False, None, None, False,
+        agy_on, None, None, False, None, None, False, None, None, False,
         None, None, False, parsed, None, False)
     shown_agy_col = [column for column in shown_agy["columns"] if column["label"] == "Antigravity"]
-    expect(len(shown_agy_col) == 1 and shown_agy_col[0]["value"] ==
-           "0%\u200a/\u200a25%\u200a/\u200a20%\u200a/\u200a100%\u200a/\u200a90%",
-           "agy 菜单栏应是各桶已用百分比：%r" % (shown_agy_col,))
-    expect(shown_agy_col[0]["color"] == COLOR["danger"], "agy 较高的一格达到危险阈值")
+    expect(len(shown_agy_col) == 1 and shown_agy_col[0]["value"] == "0%\u200a/\u200a25%",
+           "agy 菜单栏只显示 Gemini 两格：%r" % (shown_agy_col,))
+    expect(shown_agy_col[0]["color"] == COLOR["ok"], "菜单栏颜色只看 Gemini 两格")
+    menu_only = build_payload(
+        deep_merge(agy_on, {"agy": {"menu": True, "detail": False}}),
+        None, None, False, None, None, False, None, None, False,
+        None, None, False, parsed, None, False)
+    menu_only_blob = _menu_blob(menu_only)
+    expect("Gemini 5h" not in menu_only_blob and "Claude 7d" not in menu_only_blob,
+           "关掉详情后下拉不列额度桶：%s" % menu_only_blob)
+    expect([item["key"] for item in menu_only["alerts"]] == ["agy.3p-5h", "agy.3p-weekly"],
+           "只关详情时越线的桶仍通知")
+    off_agy = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, parsed, "未安装", False)
+    expect(not any(column["label"] == "Antigravity" for column in off_agy["columns"]),
+           "两处都关时菜单栏不出现 Antigravity")
+    expect("Antigravity" not in _menu_blob(off_agy) and not off_agy["alerts"],
+           "两处都关时不显示详情、也不通知")
     agy_blob = _menu_blob(shown_agy)
     expect("Gemini 5h" in agy_blob and "Claude 7d" in agy_blob and "future-bucket" not in agy_blob,
            "下拉应使用额度名称并丢掉不认识的桶：%s" % agy_blob)
@@ -2166,28 +2246,33 @@ def main():
         limit = ttl["local"] if local else ttl["fetch"]
         return (now - float(cached.get("ts") or 0)) < limit
 
+    def active(key, default=True):
+        menu, detail = source_places(cfg, key, default)
+        return menu or detail
+
     cursor, cursor_err, cursor_stale, drop_cursor = resolve(
-        bool(cfg["cursor"]["enabled"]), fetch_cursor, state.get("cursor"),
+        active("cursor"), fetch_cursor, state.get("cursor"),
         is_fresh("cursor"))
     deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve(
-        bool(cfg["deepseek"]["enabled"]),
+        active("deepseek"),
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
         state.get("deepseek"), is_fresh("deepseek"))
     claude, claude_err, claude_stale, drop_claude = resolve(
-        claude_enabled(cfg),
+        active("claude"),
         lambda: fetch_claude(claude_service_name(cfg)),
         state.get("claude"), is_fresh("claude"))
     codex, codex_err, codex_stale, drop_codex = resolve(
-        bool(cfg["codex"]["enabled"]), fetch_codex, state.get("codex"),
+        active("codex"), fetch_codex, state.get("codex"),
         is_fresh("codex", local=True))
     # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
+    agy_on = active("agy", default=False)
     agy_failed = state.get("agyFailed") or {}
-    if cfg["agy"]["enabled"] and now - float(agy_failed.get("ts") or 0) < ttl["fetch"]:
+    if agy_on and now - float(agy_failed.get("ts") or 0) < ttl["fetch"]:
         agy = state.get("agy")
         agy_err, agy_stale, drop_agy = agy_failed["error"], agy is not None, False
     else:
         agy, agy_err, agy_stale, drop_agy = resolve(
-            bool(cfg["agy"]["enabled"]), fetch_agy, state.get("agy"),
+            agy_on, fetch_agy, state.get("agy"),
             is_fresh("agy"))
         # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
         if agy_err and agy_err != "未安装":

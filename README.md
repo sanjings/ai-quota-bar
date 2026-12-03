@@ -15,7 +15,7 @@ ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，�
 |---|---|
 | ChatGPT | 5 小时额度已用 / 周额度已用 |
 | Claude | 5 小时额度已用 / 周额度已用。只有一格有数据时，菜单栏只显示那一格 |
-| Antigravity | Gemini 5 小时 / Gemini 7 天 / Argon 7 天 / Claude 5 小时 / Claude 7 天的已用百分比。某一档没有时不显示 |
+| Antigravity | Gemini 5 小时 / Gemini 7 天。某一档没有时不显示那一格。Argon 和 Claude 的额度只在详情里 |
 | Cursor / Grok Bot | Cursor Models / Others Models / Grok Bot。没有独立的 Grok Bot 额度时，标题退回「Cursor」，数字只有前两个 |
 | DeepSeek | 账户余额（不是百分比） |
 
@@ -25,7 +25,7 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题仍是「ChatGPT Plus」。
 
-点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分、各服务用量面板直达链接。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
+点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 ---
 
@@ -148,18 +148,20 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 
 ## 配置
 
-从菜单栏下拉打开「设置…」，或直接编辑同目录的 `config.json`（改完无需重启，下一次刷新自动生效）。这个文件只在本机，不进仓库；仓库里的 `config.example.json` 是同一份默认值，打安装包时会放成 `config.json`。
+从菜单栏下拉打开「设置 Settings」，或直接编辑同目录的 `config.json`（改完无需重启，下一次刷新自动生效）。这个文件只在本机，不进仓库；仓库里的 `config.example.json` 是同一份默认值，打安装包时会放成 `config.json`。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `cursor.enabled` | `true` | 是否显示 Cursor 额度（含同一条 token 上的 Grok Bot 周额度） |
-| `codex.enabled` | `true` | 是否显示 ChatGPT 额度 |
-| `deepseek.enabled` | `true` | 是否显示 DeepSeek 余额 |
+| `cursor.menu` / `cursor.detail` | `true` | 菜单栏、详情是否显示 Cursor（含同一条 token 上的 Grok Bot）。`codex`、`deepseek`、`claude` 同样有这两项，默认都开 |
+| `cursor.enabled` | `true` | 旧配置。没有 `menu` 和 `detail` 时，两处都跟着它。两处都关时写成 false，并且不再取数、不再为这个源发通知 |
+| `codex.enabled` | `true` | 同上，管 ChatGPT |
+| `deepseek.enabled` | `true` | 同上，管 DeepSeek 余额 |
 | `deepseek.keychainService` | `deepseek-api-key` | Keychain 条目的服务名 |
 | `deepseek.lowBalanceThreshold` | `20.0` | 余额低于此值时预警（标红并给出充值链接） |
-| `claude.enabled` | `true` | 是否显示 Claude 订阅用量 |
+| `claude.enabled` | `true` | 同上，管 Claude |
 | `claude.keychainService` | `claude-session-key` | Keychain 条目的服务名 |
-| `agy.enabled` | `false` | 是否显示 Antigravity 额度。需要本机已登录官方 Antigravity CLI，默认关闭 |
+| `agy.menu` / `agy.detail` | `false` | 菜单栏只显示 Gemini 5 小时和 Gemini 7 天。详情列出全部额度桶。默认都关 |
+| `agy.enabled` | `false` | 同上。没有 `menu` 和 `detail` 时两处都跟着它 |
 | `display.cacheSeconds.fetch` | `300` | 网络类数据源的缓存秒数 |
 | `display.cacheSeconds.local` | `20` | 本地类数据源（ChatGPT）的缓存秒数 |
 | `display.showBars` | `true` | 下拉菜单中是否显示进度条 |
@@ -177,7 +179,7 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 
 本机需要已登录的官方 Antigravity CLI（命令名是 `agy`）。官方安装包放在 `~/.local/bin`，Homebrew 放在 `/opt/homebrew/bin` 或 `/usr/local/bin`。菜单栏作为登录项启动时，PATH 里没有这些目录，程序会按这个顺序自己找。菜单栏每 5 分钟执行一次 `agy --print /usage --output-format json`。登录和向 Google 的请求都发生在这个官方命令里，本程序不读 OAuth，也不自己发请求。`/usage` 不返回套餐名。
 
-显示的是已用百分比：Gemini 5 小时、Gemini 7 天，有 Argon 每周额度时再加一档，以及 Claude 和 GPT 共用的 5 小时、7 天。不认识的额度桶不显示。没登录时这个命令会打出登录链接并干等，程序看到后马上结束它，链接不留下，这一列显示未登录。没装官方命令，或 30 秒内没有返回时，这一列显示不可用，其余照常。没装时下一分钟再查；其余失败等 5 分钟再试，所以登录后最多 5 分钟才会出数。默认关闭，在设置里勾选「显示 Antigravity」打开。
+菜单栏是 Gemini 5 小时和 Gemini 7 天的已用百分比，颜色看这两格里较高的一格。详情里再列出 Argon 每周额度，以及 Claude 和 GPT 共用的 5 小时、7 天。不认识的额度桶不显示。没登录时这个命令会打出登录链接并干等，程序看到后马上结束它，链接不留下，这一列显示未登录。没装官方命令，或 30 秒内没有返回时，这一列显示不可用，其余照常。没装时下一分钟再查；其余失败等 5 分钟再试，所以登录后最多 5 分钟才会出数。默认两处都关，在设置里分开勾选「菜单栏」和「详情」。
 
 ### 配置 DeepSeek 密钥
 

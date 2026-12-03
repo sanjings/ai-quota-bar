@@ -451,12 +451,33 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    /// 设置不进 Python 菜单：它打开的是本 App 的窗口，和这次取数结果无关。
+    /// 页脚不进 Python 菜单。用量页是固定链接；设置打开的是本 App 的窗口。
     private func addSettingsItem(to menu: NSMenu) {
         if menu.items.isEmpty || !menu.items[menu.items.count - 1].isSeparatorItem {
             menu.addItem(.separator())
         }
-        let item = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: "")
+        let usage = NSMenuItem(title: "用量面板", action: nil, keyEquivalent: "")
+        let pages = NSMenu()
+        pages.autoenablesItems = false
+        for (title, href) in [
+            ("ChatGPT", "https://chatgpt.com/settings/usage"),
+            ("Claude", "https://claude.ai/settings/usage"),
+            ("Cursor", "https://cursor.com/dashboard?tab=spending"),
+            ("DeepSeek", "https://platform.deepseek.com/usage"),
+        ] {
+            let page = NSMenuItem(title: title, action: #selector(openLink(_:)), keyEquivalent: "")
+            page.target = self
+            page.representedObject = URL(string: href)
+            page.isEnabled = true
+            pages.addItem(page)
+        }
+        usage.submenu = pages
+        usage.isEnabled = true
+        // 两行都自带图标，左边才对齐。系统齿轮只认标题恰好是「设置…」。
+        usage.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "用量面板")
+        menu.addItem(usage)
+        let item = NSMenuItem(title: "设置 Settings", action: #selector(openSettings), keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
         item.target = self
         item.isEnabled = true
         menu.addItem(item)

@@ -9,8 +9,8 @@
 //
 // 菜单栏标题使用 QuotaBarView 自绘的两行布局（标签行 + 数值行）。
 //
-// 配色约定：菜单栏一律系统文字色（深色菜单栏下呈白色），
-// 预警配色只出现在下拉菜单里。
+// 配色约定：菜单栏一律系统文字色（深色菜单栏下呈白色）。
+// 下拉详情的标题、主数字、次要说明和细进度轨见 MenuDetailLayout。
 
 import Cocoa
 
@@ -61,6 +61,12 @@ private struct ColumnPayload: Decodable {
 private struct SegmentEntry: Decodable {
     let text: String
     let color: String?
+    /// title / label / secondary / ok / warn / danger。优先于 color。
+    let tone: String?
+    /// "semibold" 时这一段用半粗，用来把标题和主数字跟说明分开。
+    let emphasis: String?
+    /// 百分比用等宽数字，刷新时个位不会左右跳。
+    let tabular: Bool?
 }
 
 private struct MenuEntry: Decodable {
@@ -80,11 +86,19 @@ private struct MenuEntry: Decodable {
     /// tab 停靠位（pt）：title 里的 \t 会吸附到这些位置，用于菜单多列对齐。
     /// 空格补齐对 CJK 无效（苹方回退宽度 ≠ 2×等宽 ASCII），tab 是系统级对齐。
     let tabs: [Double]?
-    /// 右对齐 tab 停靠位（pt）：\t 后的文字以此位置为右缘（如「倒计时」列）。
+    /// 右对齐 tab 停靠位（pt）：\t 后的文字以此位置为右缘（百分比列）。
     let tabsRight: [Double]?
     /// 分段着色：一行内不同片段用不同颜色（如「Cursor Pro  91.7%」）。
     /// 存在时优先于 title/color。
     let segments: [SegmentEntry]?
+    /// 整行的 tone / 层级。片段自己有 tone 时以片段为准。
+    let tone: String?
+    /// title / metric / note。决定缺省字号和标题是否半粗。
+    let style: String?
+    /// 0...100。没有这个字段时不画进度轨。
+    let progress: Double?
+    /// 进度轨宽度（pt）。配合 progress 使用。
+    let meter: Double?
 }
 
 private struct Payload: Decodable {
@@ -135,40 +149,158 @@ private var isDarkAppearance: Bool {
     NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
 }
 
-/// 深色菜单栏上把颜色提亮，保证对比度
+/// 旧数据里的十六进制色。详情现在走 tone，这里只留给还带 color 的行。
 private func adapt(_ color: NSColor) -> NSColor {
     guard isDarkAppearance else { return color }
     return color.blended(withFraction: 0.32, of: .white) ?? color
 }
 
+private func menuNSColor(_ rgb: MenuRGB) -> NSColor {
+    NSColor(srgbRed: CGFloat(rgb.red), green: CGFloat(rgb.green), blue: CGFloat(rgb.blue), alpha: 1)
+}
+
+private func menuColor(tone: String?, hex: String?) -> NSColor? {
+    if let tone, let rgb = MenuDetailLayout.textColor(tone: tone, dark: isDarkAppearance) {
+        return menuNSColor(rgb)
+    }
+    if let parsed = parseHex(hex) {
+        return adapt(parsed)
+    }
+    return nil
+}
+
+private func menuFont(entry: MenuEntry, segment: SegmentEntry?) -> NSFont {
+    let fallback = entry.style == "note" ? 12 : 13
+    let points = CGFloat(entry.size ?? fallback)
+    let semibold: Bool
+    if let emphasis = segment?.emphasis {
+        semibold = emphasis == "semibold"
+    } else {
+        semibold = segment == nil && entry.style == "title"
+    }
+    let weight: NSFont.Weight = semibold ? .semibold : .regular
+    if entry.mono == true {
+        return .monospacedSystemFont(ofSize: points, weight: weight)
+    }
+    if segment?.tabular == true {
+        return .monospacedDigitSystemFont(ofSize: points, weight: weight)
+    }
+    return .systemFont(ofSize: points, weight: weight)
+}
+
+private func meterTone(of entry: MenuEntry) -> String {
+    if let segments = entry.segments {
+        for segment in segments.reversed() {
+            if let tone = segment.tone, MenuDetailLayout.textColor(tone: tone, dark: false) != nil,
+               tone == "ok" || tone == "warn" || tone == "danger" {
+                return tone
+            }
+        }
+    }
+    if let tone = entry.tone, tone == "ok" || tone == "warn" || tone == "danger" {
+        return tone
+    }
+    return "ok"
+}
+
 // MARK: - 菜单信息行自绘视图
 
-/// 禁用菜单项会把 attributedTitle 的显式色往白里掺。含默认色的行、以及
-/// 不能点击的着色行改用本视图自绘，绕开这条规则。
-private final class MenuRowView: NSView {
-    private let content: NSAttributedString
-    /// 与标准菜单项的文字起点一致（像素实测：标准项文字原点比自绘视图
-    /// 原点靠左 3.5pt，20-3.5=16.5；tab 停靠位是按这个原点调校的）
-    private static let leadingInset: CGFloat = 16.5
+/// 信息行的文字起点要和系统菜单项对齐。像素实测：标准项文字原点比
+/// 自绘视图原点靠左 3.5pt，20 - 3.5 = 16.5。tab 停靠位按这个原点调校。
+private enum MenuRowMetrics {
+    static let leadingInset: CGFloat = 16.5
+    static let trailingInset: CGFloat = 4
+    static let verticalPadding: CGFloat = 6
 
-    init(content: NSAttributedString) {
+    static func frame(for content: NSAttributedString, minimumTextWidth: CGFloat) -> NSRect {
+        let size = content.size()
+        return NSRect(
+            x: 0,
+            y: 0,
+            width: max(ceil(size.width), minimumTextWidth) + leadingInset + trailingInset,
+            height: ceil(size.height) + verticalPadding)
+    }
+
+    static func draw(_ content: NSAttributedString, in bounds: NSRect) {
+        let size = content.size()
+        content.draw(at: NSPoint(x: leadingInset, y: (bounds.height - size.height) / 2))
+    }
+}
+
+/// 信息行不能点。自绘之后仍要把点击交回菜单，否则菜单不会像普通项那样收起。
+private class MenuInfoRowView: NSView {
+    override var isFlipped: Bool { true }
+
+    override func mouseUp(with event: NSEvent) {
+        enclosingMenuItem?.menu?.cancelTracking()
+    }
+}
+
+/// 禁用菜单项会把 attributedTitle 的显式色往白里掺。不能点击的信息行
+/// 改用本视图自绘，标题和次要说明才不会发灰。行高只跟文字走，不跟进度轨走。
+private final class MenuRowView: MenuInfoRowView {
+    private let content: NSAttributedString
+
+    init(content: NSAttributedString, minimumTextWidth: CGFloat = 0) {
         self.content = content
         super.init(frame: .zero)
-        let s = content.size()
-        frame = NSRect(x: 0, y: 0,
-                       width: ceil(s.width) + Self.leadingInset + 4,
-                       height: ceil(s.height) + 6)
+        frame = MenuRowMetrics.frame(for: content, minimumTextWidth: minimumTextWidth)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        MenuRowMetrics.draw(content, in: bounds)
+    }
+}
+
+/// 细进度轨。高度与 MenuRowView 相同，关掉进度条时换回 MenuRowView，行高不变。
+/// 只用于不能点的用量行。刷新、配置、充值仍是系统菜单项。
+private final class MenuMeterRowView: MenuInfoRowView {
+    private let content: NSAttributedString
+    private let fraction: CGFloat
+    private let meterWidth: CGFloat
+    private let meterOrigin: CGFloat
+    private let fill: NSColor
+    private let track: NSColor
+
+    init(content: NSAttributedString, fraction: Double, meterWidth: CGFloat,
+         meterOrigin: CGFloat, fill: NSColor, track: NSColor) {
+        self.content = content
+        self.fraction = CGFloat(fraction)
+        self.meterWidth = meterWidth
+        self.meterOrigin = meterOrigin
+        self.fill = fill
+        self.track = track
+        super.init(frame: .zero)
+        frame = MenuRowMetrics.frame(
+            for: content,
+            minimumTextWidth: meterOrigin + meterWidth)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let s = content.size()
-        content.draw(at: NSPoint(x: Self.leadingInset,
-                                 y: (bounds.height - s.height) / 2))
+        MenuRowMetrics.draw(content, in: bounds)
+        let barHeight = CGFloat(MenuDetailLayout.barHeight)
+        let trackRect = NSRect(
+            x: MenuRowMetrics.leadingInset + meterOrigin,
+            y: (bounds.height - barHeight) / 2,
+            width: meterWidth,
+            height: barHeight)
+        track.setFill()
+        NSBezierPath(roundedRect: trackRect, xRadius: barHeight / 2, yRadius: barHeight / 2).fill()
+        let fillWidth = CGFloat(MenuDetailLayout.fillWidth(
+            meterWidth: Double(meterWidth),
+            fraction: Double(fraction)))
+        if fillWidth > 0 {
+            fill.setFill()
+            let fillRect = NSRect(x: trackRect.minX, y: trackRect.minY,
+                                  width: min(meterWidth, fillWidth), height: barHeight)
+            NSBezierPath(roundedRect: fillRect, xRadius: barHeight / 2, yRadius: barHeight / 2).fill()
+        }
     }
 }
 
@@ -557,16 +689,13 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             }
 
             let item = NSMenuItem()
-            let size = CGFloat(entry.size ?? 13)
-            let font = entry.mono == true
-                ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-                : NSFont.systemFont(ofSize: size)
+            let isActionable = entry.href != nil || entry.refresh == true || entry.action != nil
 
             var paragraphStyle: NSMutableParagraphStyle?
             if entry.tabs != nil || entry.tabsRight != nil {
                 let style = NSMutableParagraphStyle()
-                // 左对齐列（名称/百分比/条形图）+ 右对齐列（如「倒计时」），
-                // 同一套 NSTextTab 机制，只是对齐参数不同
+                // 左对齐列（名称）+ 右对齐列（百分比）。进度轨不占 tab，
+                // 关掉之后百分比仍停在同一条右缘上。
                 style.tabStops = (entry.tabs ?? []).map {
                     NSTextTab(textAlignment: .left, location: CGFloat($0))
                 } + (entry.tabsRight ?? []).map {
@@ -575,53 +704,60 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                 paragraphStyle = style
             }
 
-            if entry.segments == nil && entry.color == nil, let title = entry.title {
-                // 只给字体、不给颜色：文字颜色完全交给系统，hover 时自动
-                // 反白，与系统菜单高亮样式一致（attributedTitle 一旦指定
-                // 前景色，高亮时系统就不会再替换它，会蓝底灰字）
-                var attributes: [NSAttributedString.Key: Any] = [.font: font]
-                if let paragraphStyle { attributes[.paragraphStyle] = paragraphStyle }
-                item.attributedTitle = NSAttributedString(string: title, attributes: attributes)
-            } else if let segments = entry.segments {
-                // 分段着色：逐段设置颜色，整行共享字体与 tab 停靠位
-                let text = NSMutableAttributedString()
-                var usesDefaultColor = false
-                let isActionable = entry.href != nil || entry.refresh == true || entry.action != nil
+            let text = NSMutableAttributedString()
+            if let segments = entry.segments {
                 for segment in segments {
-                    var attrs: [NSAttributedString.Key: Any] = [.font: font]
-                    if let paragraphStyle { attrs[.paragraphStyle] = paragraphStyle }
-                    if let explicit = parseHex(segment.color) {
-                        attrs[.foregroundColor] = adapt(explicit)
+                    var attributes: [NSAttributedString.Key: Any] = [
+                        .font: menuFont(entry: entry, segment: segment),
+                    ]
+                    if let paragraphStyle { attributes[.paragraphStyle] = paragraphStyle }
+                    if let painted = menuColor(tone: segment.tone, hex: segment.color) {
+                        attributes[.foregroundColor] = painted
                     } else if isActionable {
-                        // 可点项的无色段不设颜色属性：系统默认色渲染，
-                        // hover 时自动反白
+                        // 可点项的无色段不设颜色：系统默认色，悬停时反白。
                     } else {
-                        usesDefaultColor = true
-                        attrs[.foregroundColor] = defaultColor
+                        attributes[.foregroundColor] = defaultColor
                     }
-                    text.append(NSAttributedString(string: segment.text, attributes: attrs))
+                    text.append(NSAttributedString(string: segment.text, attributes: attributes))
                 }
-                if usesDefaultColor {
-                    // 含默认色的信息行用自绘视图，绕开禁用项的颜色替换规则
-                    item.view = MenuRowView(content: text)
-                } else {
-                    item.attributedTitle = text
-                }
-            } else {
+            } else if let title = entry.title {
                 var attributes: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: parseHex(entry.color).map(adapt) ?? defaultColor,
+                    .font: menuFont(entry: entry, segment: nil),
                 ]
                 if let paragraphStyle { attributes[.paragraphStyle] = paragraphStyle }
-                let text = NSAttributedString(string: entry.title ?? "", attributes: attributes)
-                let isActionable = entry.href != nil || entry.refresh == true || entry.action != nil
-                // 禁用项会把 attributedTitle 的颜色掺白。不能点的行改自绘。
-                // sub 仍走系统项，MenuRowView 不认 indentationLevel。
-                if isActionable || entry.kind == "sub" {
-                    item.attributedTitle = text
-                } else {
-                    item.view = MenuRowView(content: text)
+                if entry.tone == nil && entry.color == nil && isActionable {
+                    // 配置、充值这类整行可点的项把颜色交给系统。
+                } else if let painted = menuColor(tone: entry.tone, hex: entry.color) {
+                    attributes[.foregroundColor] = painted
+                } else if !isActionable {
+                    attributes[.foregroundColor] = defaultColor
                 }
+                text.append(NSAttributedString(string: title, attributes: attributes))
+            }
+
+            let percentEdge = entry.tabsRight?.max()
+            let meterOrigin = MenuDetailLayout.meterOrigin(percentRight: percentEdge)
+            let meterWidth = entry.meter ?? MenuDetailLayout.defaultMeterPoints
+            let minimumTextWidth = CGFloat(entry.tabsRight?.max() ?? 0)
+            // 不能点的信息行自绘，避免禁用态把标题和说明洗灰。
+            // sub 仍走系统项：MenuRowView 不认 indentationLevel。
+            // 可点行永远不用自绘视图，刷新和配置才能点。
+            if isActionable || entry.kind == "sub" {
+                item.attributedTitle = text
+            } else if MenuDetailLayout.showsMeter(
+                progress: entry.progress, meter: meterWidth, actionable: isActionable) {
+                item.attributedTitle = text
+                item.view = MenuMeterRowView(
+                    content: text,
+                    fraction: MenuDetailLayout.fraction(entry.progress ?? 0),
+                    meterWidth: CGFloat(meterWidth),
+                    meterOrigin: CGFloat(meterOrigin),
+                    fill: menuNSColor(MenuDetailLayout.meterFill(
+                        tone: meterTone(of: entry), dark: isDarkAppearance)),
+                    track: menuNSColor(MenuDetailLayout.trackColor(dark: isDarkAppearance)))
+            } else {
+                item.attributedTitle = text
+                item.view = MenuRowView(content: text, minimumTextWidth: minimumTextWidth)
             }
 
             if let href = entry.href, let url = URL(string: href) {

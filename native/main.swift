@@ -201,7 +201,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             barView.onClick = { [weak self] in self?.handleClick() }
         }
 
-        setContent(.placeholder("额度 --"))
+        setContent(.placeholder(QuotaBarLayout.loadingText))
         QuotaNotifier.install()
         refresh()
 
@@ -522,7 +522,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 
     private func setError() {
-        setContent(.error("额度 !"))
+        setContent(.error(QuotaBarLayout.failureText))
     }
 
     // MARK: 下拉菜单

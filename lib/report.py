@@ -113,7 +113,9 @@ DEFAULT_CONFIG = {
     "notifications": {"enabled": True},
 }
 
-# 预警用正橙，和危险红分开；深色菜单由 Swift adapt() 再提亮。
+# 菜单栏列上的色值。下拉详情不再使用这些十六进制色：
+# 标题、数字和说明走 tone，由 Swift 按亮色/深色各取一套，
+# 避免再把纯红、正橙掺白后变得刺眼或发灰。
 COLOR = {
     "ok": "#0969DA",
     "warn": "#FFA500",
@@ -121,6 +123,12 @@ COLOR = {
     "muted": "#888780",
     "title": "#444441",
 }
+
+# 详情里名称列、百分比右缘。进度轨画在右缘右侧，不占文字列。
+# 与 native/MenuDetailLayout.swift 的 percentRight、meterGap 保持一致。
+LABEL_TAB = 15
+PERCENT_RIGHT = 168
+METER_CELL_PT = 7
 
 # --------------------------------------------------------------------------
 # 配置与缓存
@@ -1154,10 +1162,21 @@ def deepseek_balance_state(deepseek, low_balance):
     return low, unavailable
 
 
-def bar(pct, width):
-    pct = max(0.0, min(100.0, float(pct)))
-    filled = int(round(pct / 100.0 * width))
-    return "\u2588" * filled + "\u2591" * (width - filled)
+def meter_geometry(pct, cells):
+    """细进度轨要画的百分比和宽度（pt）。
+
+    一格仍对应设置里的「进度条格数」，只是不再排成整行方块字符。
+    格数 <= 0 时不带进度：调用方留下的文字和 tab 原样不动。
+    """
+    try:
+        count = int(cells)
+        value = float(pct)
+    except (TypeError, ValueError):
+        return None
+    if count <= 0:
+        return None
+    value = max(0.0, min(100.0, value))
+    return {"progress": value, "meter": count * METER_CELL_PT}
 
 
 def currency_symbol(code):
@@ -1380,10 +1399,15 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     menu = []
 
     def item(title, color=None, mono=False, size=None, href=None, refresh=False,
-             tabs=None, tabsRight=None, action=None, service=None):
+             tabs=None, tabsRight=None, action=None, service=None,
+             tone=None, style=None):
         entry = {"kind": "item", "title": title}
         if color:
             entry["color"] = color
+        if tone:
+            entry["tone"] = tone
+        if style:
+            entry["style"] = style
         if mono:
             entry["mono"] = True
         if size:
@@ -1394,12 +1418,10 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             entry["refresh"] = True
         if tabs:
             # tab 停靠位（pt），title 里用 \t 分列；Swift 端据此设 NSTextTab。
-            # 多列对齐必须用 tab：CJK 在等宽字体下回退苹方，
-            # 宽度不等于 2×ASCII，空格补齐必然错位。
+            # 多列对齐必须用 tab：CJK 宽度不等于 2×ASCII，空格补齐必然错位。
             entry["tabs"] = tabs
         if tabsRight:
-            # 右对齐 tab 停靠位（pt）：\t 后的文字以此位置为右缘，
-            # 用于「重置时间 … 倒计时」一行的左右分列
+            # 右对齐 tab 停靠位（pt）：\t 后的文字以此位置为右缘。
             entry["tabsRight"] = tabsRight
         if action:
             # 应用内动作（如配置凭证）：Swift 端把 action 映射到选择器，
@@ -1410,10 +1432,80 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             entry["service"] = service
         return entry
 
-    def sub(title, color=None, mono=False, size=None, href=None, tabs=None):
-        entry = item(title, color, mono, size, href, tabs=tabs)
+    def sub(title, color=None, mono=False, size=None, href=None, tabs=None,
+            tone=None, style=None):
+        entry = item(title, color, mono, size, href, tabs=tabs, tone=tone, style=style)
         entry["kind"] = "sub"
         return entry
+
+    def meter_fields(pct):
+        # 关掉进度条时不写入 progress。文字列和 tab 仍由 metric_row 保留。
+        if not show_bars:
+            return {}
+        return meter_geometry(pct, width) or {}
+
+    def section_title(name):
+        return {
+            "kind": "item",
+            "style": "title",
+            "segments": [{
+                "text": name,
+                "tone": "title",
+                "emphasis": "semibold",
+            }],
+        }
+
+    def metric_row(label, pct):
+        tone_name = level(pct, warn, danger)
+        entry = {
+            "kind": "item",
+            "style": "metric",
+            "tabs": [LABEL_TAB],
+            "tabsRight": [PERCENT_RIGHT],
+            "segments": [
+                {"text": "\t%s" % label, "tone": "label"},
+                {
+                    "text": "\t%.1f%%" % pct,
+                    "tone": tone_name,
+                    "emphasis": "semibold",
+                    "tabular": True,
+                },
+            ],
+        }
+        entry.update(meter_fields(pct))
+        return entry
+
+    def titled_meter(name, pct):
+        tone_name = level(pct, warn, danger)
+        entry = {
+            "kind": "item",
+            "style": "title",
+            "tabsRight": [PERCENT_RIGHT],
+            "segments": [
+                {"text": name, "tone": "title", "emphasis": "semibold"},
+                {
+                    "text": "\t%.1f%%" % pct,
+                    "tone": tone_name,
+                    "emphasis": "semibold",
+                    "tabular": True,
+                },
+            ],
+        }
+        entry.update(meter_fields(pct))
+        return entry
+
+    def note(title, tone="secondary"):
+        return item(title, tone=tone, style="note", size=12, tabs=[LABEL_TAB])
+
+    def unavailable(name, reason):
+        return {
+            "kind": "item",
+            "style": "title",
+            "segments": [
+                {"text": name, "tone": "danger", "emphasis": "semibold"},
+                {"text": " · " + short_reason(reason), "tone": "secondary"},
+            ],
+        }
 
     def separator():
         return {"kind": "sep"}
@@ -1422,33 +1514,22 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         menu.append(separator())
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
-        # 列停靠位与 Cursor 区块共用一套三列布局（名称 / 百分比 / 条形图）
-        tabs = [15, 125, 178]
-        menu.append({
-            "kind": "item", "mono": True, "tabs": tabs,
-            "segments": [{"text": "ChatGPT Plus", "color": None}],
-        })
+        menu.append(section_title("ChatGPT Plus"))
         for label, pct, resets_at in (
                 ("5小时额度", primary_pct, codex.get("primaryResetsAt", 0)),
                 ("周额度", secondary_pct, codex.get("secondaryResetsAt", 0))):
-            row = "\t%s\t%5.1f%%" % (label, pct)
-            if show_bars:
-                row += "\t" + bar(pct, width)
-            menu.append(item(row, color=COLOR[level(pct, warn, danger)],
-                             mono=True, tabs=tabs))
+            menu.append(metric_row(label, pct))
             if resets_at:
                 # resets_at 为秒级时间戳；countdown 接口按毫秒入参。
-                # 重置时间与剩余时长合并一行，用「 · 」分隔（同 DeepSeek 赠金行），
-                # 前导 \t 吸附 15pt 停靠位缩进
-                menu.append(item(
+                # 重置时间与剩余时长合并一行，用「 · 」分隔（同 DeepSeek 赠金行）。
+                menu.append(note(
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
-                                                       with_minutes=False)),
-                    color=COLOR["muted"], size=12, tabs=[15]))
+                                                       with_minutes=False))))
     elif codex_detail and codex_err:
         menu.append(separator())
-        menu.append(item("ChatGPT Plus 读取失败", color=COLOR["danger"]))
-        menu.append(sub(codex_err, color=COLOR["muted"], size=12))
+        menu.append(item("ChatGPT Plus 读取失败", tone="danger", style="title"))
+        menu.append(sub(codex_err, tone="secondary", size=12))
 
     if claude_detail:
         claude_service = claude_service_name(cfg)
@@ -1465,137 +1546,79 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 claude_rows.append(("额外用量", claude["extra"]))
         if claude_rows:
             menu.append(separator())
-            tabs = [15, 125, 178]
-            menu.append({
-                "kind": "item", "mono": True, "tabs": tabs,
-                "segments": [{"text": "Claude", "color": None}],
-            })
+            menu.append(section_title("Claude"))
             for label, window in claude_rows:
                 pct = _window_pct(window)
                 if pct is None:
                     continue
-                row = "\t%s\t%5.1f%%" % (_clean_label(label, "额度"), pct)
-                if show_bars:
-                    row += "\t" + bar(pct, width)
-                menu.append(item(row, color=COLOR[level(pct, warn, danger)],
-                                 mono=True, tabs=tabs))
+                menu.append(metric_row(_clean_label(label, "额度"), pct))
                 resets_at = window.get("resetsAt") or 0
                 if resets_at:
-                    menu.append(item(
+                    menu.append(note(
                         "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                                  countdown(resets_at * 1000,
-                                                           with_minutes=False)),
-                        color=COLOR["muted"], size=12, tabs=[15]))
+                                                           with_minutes=False))))
             menu.append(item("\t更换密钥", action="configure-claude-key",
-                             service=claude_service, tabs=[15]))
+                             service=claude_service, tabs=[LABEL_TAB]))
         else:
             shown_err = claude_err or (claude or {}).get("error")
             if shown_err or isinstance(claude, dict):
                 menu.append(separator())
-                menu.append({
-                    "kind": "item",
-                    "segments": [
-                        {"text": "Claude 不可用", "color": COLOR["danger"]},
-                        {"text": " · " + short_reason(shown_err or "读取失败"),
-                         "color": COLOR["muted"]},
-                    ],
-                })
+                menu.append(unavailable(
+                    "Claude 不可用", shown_err or "读取失败"))
                 menu.append(item("配置 Claude 密钥", action="configure-claude-key",
                                  service=claude_service))
 
     if agy_detail and agy and agy.get("buckets"):
         menu.append(separator())
-        tabs = [15, 125, 178]
-        menu.append({
-            "kind": "item", "mono": True, "tabs": tabs,
-            "segments": [{"text": "Antigravity", "color": None}],
-        })
+        menu.append(section_title("Antigravity"))
         for bucket in agy["buckets"]:
             pct = bucket["usedPct"]
-            row = "\t%s\t%5.1f%%" % (bucket["label"], pct)
-            if show_bars:
-                row += "\t" + bar(pct, width)
-            menu.append(item(row, color=COLOR[level(pct, warn, danger)],
-                             mono=True, tabs=tabs))
+            menu.append(metric_row(bucket["label"], pct))
             resets_at = bucket.get("resetsAt") or 0
             if resets_at:
-                menu.append(item(
+                menu.append(note(
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
-                                                       with_minutes=False)),
-                    color=COLOR["muted"], size=12, tabs=[15]))
+                                                       with_minutes=False))))
     elif agy_detail and agy_err:
         menu.append(separator())
-        menu.append({
-            "kind": "item",
-            "segments": [
-                {"text": "Antigravity 不可用", "color": COLOR["danger"]},
-                {"text": " · " + short_reason(agy_err), "color": COLOR["muted"]},
-            ],
-        })
-        menu.append(sub(AGY_SETUP_HINT, color=COLOR["muted"], size=12))
+        menu.append(unavailable("Antigravity 不可用", agy_err))
+        menu.append(sub(AGY_SETUP_HINT, tone="secondary", size=12))
 
     if cursor_detail and cursor:
         menu.append(separator())
         models_pct = cursor.get("modelsPct", 0.0)
         other_pct = cursor.get("otherPct", 0.0)
 
-        # 计划名与合计合并为一行：分段着色（计划名标题色，合计跟随阈值色），
-        # 列位置与下面两个模型池行一致（\t + 停靠位）。
-        # 官方未下发 totalPercentUsed 时 totalPct 为 None —— 只显示计划名，
-        # 合计数字与条形图都不展示（不兜底成 0.0%）。
+        # 计划名是标题，合计百分比是主指标。官方没下发 totalPercentUsed
+        # 时 totalPct 为 None：只显示计划名，不把合计画成 0.0%。
+        # 明细行用前导 \t 缩进到 LABEL_TAB，不靠 indentationLevel
+        # （实测并非文档的 15pt）。百分比右缘对齐，关掉进度条时这一列还在。
         total_pct = cursor.get("totalPct")
-        # 列停靠位：标题行与明细行共用，保证百分比/条形图列在屏幕上对齐。
-        # 缩进统一用「前导 \t 到 15pt 停靠位」实现（Models 明细行与
-        # 计费周期/重置倒计时/赠金余额行都是）——不依赖 indentationLevel
-        # 的实际缩进值（实测并非文档的 15pt），构造上保证左边缘严格齐平。
-        # 其余停靠位按 13pt 等宽字体实测：标签 12 字符 103.3pt，
-        # 15+103.3=118.3 < 125；百分比 48.2pt，125+48.2=173.2 < 178。
-        tabs = [15, 125, 178]
-        header = {"kind": "item", "mono": True, "tabs": tabs, "segments": [
-            {"text": read_cursor_plan_label(), "color": None},
-        ]}
-        if total_pct is not None:
-            total_color = COLOR[level(total_pct, warn, danger)]
-            header["segments"].append(
-                {"text": "\t%5.1f%%" % total_pct, "color": total_color})
-            if show_bars:
-                header["segments"].append(
-                    {"text": "\t" + bar(total_pct, width), "color": total_color})
-        menu.append(header)
+        if total_pct is None:
+            menu.append(section_title(read_cursor_plan_label()))
+        else:
+            menu.append(titled_meter(read_cursor_plan_label(), total_pct))
 
-        # 三列（名称 / 百分比 / 条形图）与官网命名对齐（Others）
         for label, pct in (("Cursor Models", models_pct), ("Others Models", other_pct)):
-            row = "\t%s\t%5.1f%%" % (label, pct)
-            if show_bars:
-                row += "\t" + bar(pct, width)
-            menu.append(item(row, color=COLOR[level(pct, warn, danger)],
-                             mono=True, tabs=tabs))
+            menu.append(metric_row(label, pct))
         if cursor.get("cycleEnd"):
-            # 中英混排行不用等宽字体：汉字回退苹方后比数字饱满，
-            # 等宽下同字号也显得大小不一；非等宽下中文数字同为苹方更协调
-            menu.append(item(
+            menu.append(note(
                 "\t计费周期  %s → %s" % (fmt_clock(cursor.get("cycleStart", 0) / 1000.0),
-                                        fmt_clock(cursor["cycleEnd"] / 1000.0)),
-                color=COLOR["muted"], size=12, tabs=[15]))
-            menu.append(item("\t重置倒计时  %s" % countdown(cursor["cycleEnd"]),
-                             color=COLOR["muted"], size=12, tabs=[15]))
+                                        fmt_clock(cursor["cycleEnd"] / 1000.0))))
+            menu.append(note("\t重置倒计时  %s" % countdown(cursor["cycleEnd"])))
         grok = cursor.get("grok") or None
         if grok and grok.get("pct") is not None:
             # 独立一周额度，放在 Cursor 月度倒计时之后，不并进上面的双池。
             pct = float(grok["pct"])
-            row = "\tGrok Bot\t%5.1f%%" % pct
-            if show_bars:
-                row += "\t" + bar(pct, width)
-            menu.append(item(row, color=COLOR[level(pct, warn, danger)],
-                             mono=True, tabs=tabs))
+            menu.append(metric_row("Grok Bot", pct))
             if grok.get("resetsAt"):
                 resets_at = float(grok["resetsAt"])
-                menu.append(item(
+                menu.append(note(
                     "\t重置时间  %s · %s" % (
                         fmt_clock(resets_at),
-                        countdown(resets_at * 1000, with_minutes=False)),
-                    color=COLOR["muted"], size=12, tabs=[15]))
+                        countdown(resets_at * 1000, with_minutes=False))))
         # 有效期和更换放在同一行，整行可点。日期用状态色；
         # 「· 更换 token」不给颜色，悬停时才会反白（同页脚「手动刷新」）。
         expiry = cursor.get("tokenExp")
@@ -1604,40 +1627,35 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             text = fmt_clock(expiry)
             if left <= 0:
                 status = "Token 已过期  %s" % text
-                status_color = COLOR["danger"]
+                status_tone = "danger"
             elif left < 7 * 86400:
                 status = "Token %d 天后过期  %s" % (left // 86400, text)
-                status_color = COLOR["warn"]
+                status_tone = "warn"
             else:
                 status = "Token 有效至  %s" % text
-                status_color = COLOR["muted"]
+                status_tone = "secondary"
         else:
             status = None
-            status_color = None
+            status_tone = None
         segments = []
         if status:
-            segments.append({"text": "\t" + status, "color": status_color})
+            segments.append({"text": "\t" + status, "tone": status_tone})
             segments.append({"text": " · 更换 token"})
         else:
             segments.append({"text": "\t更换 token"})
         menu.append({
             "kind": "item",
             "action": "configure-cursor-token",
+            "style": "note",
             "size": 12,
-            "tabs": [15],
+            "tabs": [LABEL_TAB],
             "segments": segments,
         })
     elif cursor_detail and cursor_err:
         menu.append(separator())
         # 两行说清：标题行带简短原因，第二行是唯一可点的动作。
         # 两行都不缩进（不用 sub），左边缘与相邻区块对齐。
-        menu.append({
-            "kind": "item",
-            "segments": [
-                {"text": "Cursor 不可用", "color": COLOR["danger"]},
-                {"text": " · " + short_reason(cursor_err), "color": COLOR["muted"]},
-            ],
-        })
+        menu.append(unavailable("Cursor 不可用", cursor_err))
         menu.append(item("配置 Cursor token", action="configure-cursor-token"))
 
     if deepseek_detail:
@@ -1648,41 +1666,35 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         if not deepseek and not ds_error:
             ds_error = "读取失败"
         if ds_error:
-            menu.append({
-                "kind": "item",
-                "segments": [
-                    {"text": "DeepSeek 不可用", "color": COLOR["danger"]},
-                    {"text": " · " + short_reason(ds_error), "color": COLOR["muted"]},
-                ],
-            })
+            menu.append(unavailable("DeepSeek 不可用", ds_error))
             menu.append(item("配置 DeepSeek 密钥", action="configure-deepseek-key",
                              service=cfg["deepseek"]["keychainService"]))
         else:
             symbol = currency_symbol(deepseek.get("currency"))
-            # 「DeepSeek」用系统默认色（同「前往」行）；「余额」与数值在低预警时一起变红
+            amount_tone = "danger" if (ds_low or ds_unavailable) else "ok"
+            # 名称保持标题色。低余额或已不可用时，主数字改为危险色。
             menu.append({
-                "kind": "item", "mono": True,
+                "kind": "item",
+                "style": "title",
                 "segments": [
-                    {"text": "DeepSeek  ", "color": None},
-                    {"text": "余额",
-                     "color": COLOR["danger"] if (ds_low or ds_unavailable) else COLOR["title"]},
+                    {"text": "DeepSeek", "tone": "title", "emphasis": "semibold"},
+                    {"text": "  余额",
+                     "tone": "danger" if (ds_low or ds_unavailable) else "label"},
                     {"text": "  %s%s" % (symbol, deepseek.get("total") or "--"),
-                     "color": COLOR["danger"] if (ds_low or ds_unavailable) else COLOR["ok"]},
+                     "tone": amount_tone, "emphasis": "semibold", "tabular": True},
                 ],
             })
-            menu.append(item("\t赠金余额 %s%s · 充值余额 %s%s" % (
+            menu.append(note("\t赠金余额 %s%s · 充值余额 %s%s" % (
                 symbol, deepseek.get("granted") or "0",
-                symbol, deepseek.get("toppedUp") or "0"),
-                color=COLOR["muted"], mono=True, size=12, tabs=[15]))
+                symbol, deepseek.get("toppedUp") or "0")))
             if ds_unavailable:
                 # 官方 is_available=false：余额已不足以发起请求，比"低于阈值"更严重
-                menu.append(item("\t余额不足，已无法发起请求",
-                                 color=COLOR["danger"], size=12, tabs=[15]))
+                menu.append(note("\t余额不足，已无法发起请求", tone="danger"))
             menu.append(item("\t去充值",
                              href="https://platform.deepseek.com/top_up",
-                             tabs=[15]))
+                             tabs=[LABEL_TAB]))
             menu.append(item("\t更换密钥", action="configure-deepseek-key",
-                             service=cfg["deepseek"]["keychainService"], tabs=[15]))
+                             service=cfg["deepseek"]["keychainService"], tabs=[LABEL_TAB]))
 
     menu.append(separator())
     stale = bool(
@@ -1692,9 +1704,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         or (claude_menu or claude_detail) and claude_stale
         or (agy_menu or agy_detail) and agy_stale)
     if stale:
-        menu.append(item("数据为缓存值（刷新失败）", color=COLOR["warn"], size=12))
+        menu.append(item("数据为缓存值（刷新失败）", tone="warn", style="note", size=12))
     # 刷新与上次更新时间合并为页脚一行：整行可点击触发刷新。
-    # 时间用 muted 灰；「· 手动刷新」不给颜色——可点项的无色段由系统渲染，
+    # 时间用次要色；「· 手动刷新」不给颜色——可点项的无色段由系统渲染，
     # hover 自动反白（见 main.swift buildMenu 的 segments 分支）
     def shown(menu, detail, data):
         return data if menu or detail else None
@@ -1712,7 +1724,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     menu.append({
         "kind": "item", "refresh": True,
         "segments": [
-            {"text": updated_text, "color": COLOR["muted"]},
+            {"text": updated_text, "tone": "secondary"},
             {"text": " · 手动刷新"},
         ],
     })
@@ -1756,6 +1768,214 @@ def _menu_blob(payload):
         if entry.get("href"):
             parts.append(entry["href"])
     return "\n".join(parts)
+
+
+def _menu_text(entry):
+    parts = []
+    if entry.get("title"):
+        parts.append(entry["title"])
+    for segment in entry.get("segments") or []:
+        parts.append(segment.get("text") or "")
+    return "".join(parts)
+
+
+def _menu_signature(entry):
+    """比较关掉进度条前后是否同一行。进度字段不参与，文字和停靠位参与。"""
+    segments = tuple(
+        (segment.get("text"), segment.get("tone"), segment.get("emphasis"))
+        for segment in (entry.get("segments") or [])
+    )
+    return (
+        entry.get("kind"),
+        entry.get("style"),
+        entry.get("title"),
+        entry.get("tone"),
+        segments,
+        tuple(entry.get("tabs") or []),
+        tuple(entry.get("tabsRight") or []),
+        entry.get("action"),
+        entry.get("href"),
+        bool(entry.get("refresh")),
+    )
+
+
+def _expect_menu_detail(expect):
+    """下拉详情的层级、进度和可点行。不改阈值，只检查菜单怎么排。"""
+    expect(meter_geometry(150, 8) == {"progress": 100.0, "meter": 56},
+           "超过 100 的进度应夹到满格，8 格对应 56pt")
+    expect(meter_geometry(-3, 8) == {"progress": 0.0, "meter": 56},
+           "负数进度仍留一条空轨")
+    expect(meter_geometry(12, 0) is None and meter_geometry(12, -2) is None,
+           "格数为 0 时不留下空进度")
+    expect(meter_geometry("x", 8) is None, "进度不是数字时不画轨")
+
+    layout_src = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "native", "MenuDetailLayout.swift")
+    with open(layout_src, encoding="utf-8") as handle:
+        swift_layout = handle.read()
+    expect("static let percentRight: Double = %d" % PERCENT_RIGHT in swift_layout,
+           "百分比右缘和 Swift 绘制位置不一致")
+    expect("static let meterGap: Double = 12" in swift_layout,
+           "进度轨与百分比的间距应保持 12pt")
+
+    future = time.time() + 3 * 86400
+    cfg = deep_merge(DEFAULT_CONFIG, {"agy": {"menu": True, "detail": True}})
+    codex = {
+        "primaryPct": 4, "secondaryPct": 60,
+        "primaryResetsAt": future, "secondaryResetsAt": future,
+    }
+    claude = {
+        "session": {"pct": 60, "resetsAt": future},
+        "week": {"pct": 91, "resetsAt": future},
+        "models": [],
+        "extra": {"pct": 10, "resetsAt": 0},
+        "error": None,
+    }
+    cursor = {
+        "modelsPct": 10, "otherPct": 81, "totalPct": 55,
+        "cycleStart": future * 1000, "cycleEnd": (future + 86400) * 1000,
+        "tokenExp": time.time() + 30 * 86400,
+        "grok": {"pct": 91, "resetsAt": future},
+    }
+    deepseek = {
+        "total": "3.50", "currency": "CNY", "available": True,
+        "granted": "1", "toppedUp": "2.50", "error": None, "ts": time.time(),
+    }
+    agy = {"buckets": [
+        {"label": "Gemini 5h", "usedPct": 0, "resetsAt": future},
+        {"label": "Claude 7d", "usedPct": 90, "resetsAt": 0},
+    ]}
+    shown = build_payload(
+        cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False)
+    menu = shown["menu"]
+    blob = _menu_blob(shown)
+    expect("\u2588" not in blob and "\u2591" not in blob, "详情不应再排方块字符")
+    harsh = {"#FF1111", "#FFA500", "#ff1111", "#ffa500"}
+    for entry in menu:
+        expect(entry.get("color") not in harsh, "详情行还在用刺眼色值")
+        for segment in entry.get("segments") or []:
+            expect(segment.get("color") not in harsh, "详情片段还在用刺眼色值")
+
+    def rows(needle):
+        return [entry for entry in menu if needle in _menu_text(entry)]
+
+    def percent_segment(entry):
+        for segment in entry.get("segments") or []:
+            if "%" in (segment.get("text") or ""):
+                return segment
+        return None
+
+    title = rows("ChatGPT Plus")[0]
+    title_seg = title["segments"][0]
+    expect(title_seg["tone"] == "title" and title_seg["emphasis"] == "semibold",
+           "区块标题应是半粗的标题色")
+    expect("progress" not in title, "没有百分比的标题不画进度")
+
+    hour = rows("5小时额度")
+    expect(len(hour) == 2, "ChatGPT 和 Claude 都应有 5 小时额度")
+    tones = sorted(percent_segment(entry)["tone"] for entry in hour)
+    expect(tones == ["ok", "warn"], "4%% 是正常色，60%% 是预警色：%r" % (tones,))
+    for entry in hour:
+        expect(entry["tabs"] == [LABEL_TAB] and entry["tabsRight"] == [PERCENT_RIGHT],
+               "百分比列停靠位变了")
+        expect(entry["segments"][0]["tone"] == "label", "额度名称不应跟数字同一个颜色")
+        expect(entry["segments"][1]["emphasis"] == "semibold", "主数字应比名称更重")
+        expect(entry.get("progress") == float(entry["segments"][1]["text"].strip().rstrip("%")),
+               "进度应跟这一行的百分比一致")
+        expect(entry.get("meter") == 56, "默认 8 格应是 56pt")
+        expect(not (entry.get("action") or entry.get("href") or entry.get("refresh")),
+               "进度行不是可点行")
+
+    danger_weeks = [entry for entry in rows("周额度")
+                    if percent_segment(entry) and percent_segment(entry)["tone"] == "danger"]
+    expect(len(danger_weeks) == 1 and danger_weeks[0]["progress"] == 91.0,
+           "91%% 的周额度应是危险色并带进度")
+    resets = [entry for entry in menu if "重置时间" in _menu_text(entry)]
+    expect(resets, "重置时间还在")
+    expect(all(entry.get("tone") == "secondary" and entry.get("style") == "note"
+               and entry.get("size") == 12 and "progress" not in entry
+               for entry in resets),
+           "重置时间应是较小的次要说明，不跟主数字抢颜色")
+    expect(any("计费周期" in _menu_text(entry) and entry.get("style") == "note"
+               for entry in menu), "计费周期还在，并且是次要说明")
+
+    header = [entry for entry in menu
+              if percent_segment(entry) and "55.0%" in _menu_text(entry)]
+    expect(len(header) == 1, "Cursor 合计应跟计划名在同一行")
+    expect(any(segment.get("tone") == "title" and segment.get("emphasis") == "semibold"
+               for segment in header[0]["segments"]),
+           "计划名保持标题层级")
+    expect(percent_segment(header[0])["tone"] == "warn" and header[0]["progress"] == 55.0,
+           "55%% 合计是预警，并带进度")
+
+    zero = [entry for entry in rows("Gemini 5h")]
+    expect(len(zero) == 1 and zero[0].get("progress") == 0.0 and zero[0].get("meter") == 56,
+           "0%% 仍占一条进度轨，避免这一列时有时无")
+    expect(percent_segment(rows("Claude 7d")[0])["tone"] == "danger",
+           "90%% 的额度桶是危险色")
+
+    balance = rows("DeepSeek")[0]
+    expect(balance["segments"][0]["tone"] == "title", "DeepSeek 名称是标题")
+    expect(balance["segments"][-1]["tone"] == "danger"
+           and balance["segments"][-1]["emphasis"] == "semibold",
+           "低于阈值的余额数字用危险色，并且是主指标")
+    expect(any("赠金余额" in _menu_text(entry) and entry.get("tone") == "secondary"
+               for entry in menu), "赠金拆分还在，作为次要说明")
+
+    def clickable(entry):
+        return bool(entry.get("action") or entry.get("href") or entry.get("refresh"))
+
+    clicks = [entry for entry in menu if clickable(entry)]
+    expect(any(entry.get("refresh") for entry in clicks), "手动刷新还在")
+    expect(any(entry.get("action") == "configure-cursor-token" for entry in clicks),
+           "更换 token 还在")
+    expect(any(entry.get("href") == "https://platform.deepseek.com/top_up" for entry in clicks),
+           "去充值还在")
+    expect(any(entry.get("action") == "configure-claude-key" for entry in clicks),
+           "更换 Claude 密钥还在")
+    expect(all("progress" not in entry for entry in clicks),
+           "可点行不挂进度，避免自绘把点击吃掉")
+    refresh = next(entry for entry in clicks if entry.get("refresh"))
+    action_text = refresh["segments"][-1]
+    expect("手动刷新" in action_text["text"] and "tone" not in action_text
+           and "color" not in action_text,
+           "「手动刷新」留空颜色，悬停才能反白")
+
+    hidden = build_payload(
+        deep_merge(cfg, {"display": {"showBars": False}}),
+        cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False)
+    expect([_menu_signature(entry) for entry in menu]
+           == [_menu_signature(entry) for entry in hidden["menu"]],
+           "关掉进度条后文字、停靠位或可点行变了")
+    expect(any("progress" in entry for entry in menu), "打开进度条时应有进度")
+    expect(all("progress" not in entry and "meter" not in entry for entry in hidden["menu"]),
+           "关掉进度条后不应留下空进度字段")
+
+    zero_cells = build_payload(
+        deep_merge(cfg, {"display": {"showBars": True, "barWidth": 0}}),
+        cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False)
+    expect(all("progress" not in entry for entry in zero_cells["menu"]),
+           "格数为 0 时不画进度")
+    expect([_menu_signature(entry) for entry in hidden["menu"]]
+           == [_menu_signature(entry) for entry in zero_cells["menu"]],
+           "格数为 0 时文字列不应塌掉")
+
+    missing = build_payload(
+        cfg, None, "未配置 token", False, None, "未配置密钥", False,
+        None, "未找到会话", False, None, "未配置密钥", False, None, "未安装", False)
+    missing_blob = _menu_blob(missing)
+    for phrase in ("配置 Cursor token", "配置 DeepSeek 密钥", "配置 Claude 密钥",
+                   "手动刷新", "ChatGPT Plus 读取失败"):
+        expect(phrase in missing_blob, "失败态缺少 %s" % phrase)
+    expect(all("progress" not in entry for entry in missing["menu"] if clickable(entry)),
+           "失败态的配置和刷新仍不应挂进度")
+    failed = next(entry for entry in missing["menu"] if entry.get("title") == "ChatGPT Plus 读取失败")
+    expect(failed.get("tone") == "danger" and failed.get("style") == "title",
+           "读取失败应沿用标题层级和危险色")
 
 
 def self_test():
@@ -1989,7 +2209,8 @@ def self_test():
            "DeepSeek 不应被 Cursor 或 Claude 的状态影响")
     shown_blob = _menu_blob(shown)
     expect("5小时额度" in shown_blob and "周额度" in shown_blob and "Fable" in shown_blob
-           and "额外用量" in shown_blob and "\u2588" in shown_blob and "重置时间" in shown_blob,
+           and "额外用量" in shown_blob and "重置时间" in shown_blob
+           and "\u2588" not in shown_blob and "\u2591" not in shown_blob,
            "下拉进度或模型行缺失：%s" % shown_blob)
     expect("Cursor 不可用" in shown_blob and "数据为缓存值" in shown_blob,
            "其它源的失败和缓存提示应还在")
@@ -2177,6 +2398,8 @@ def self_test():
         else:
             os.environ["PATH"] = old_path
         shutil.rmtree(probe)
+
+    _expect_menu_detail(expect)
 
     if failures:
         sys.stderr.write("\n".join(failures) + "\n")

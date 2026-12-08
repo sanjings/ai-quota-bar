@@ -32,7 +32,8 @@ swiftc -O -o "$BUNDLE/Contents/MacOS/$BINARY_NAME" \
     "$BASE_DIR/main.swift" "$BASE_DIR/QuotaBarLayout.swift" \
     "$BASE_DIR/MenuDetailLayout.swift" "$BASE_DIR/QuotaBarView.swift" \
     "$BASE_DIR/UpdateCheck.swift" "$BASE_DIR/SettingsConfig.swift" \
-    "$BASE_DIR/SettingsWindow.swift" "$BASE_DIR/QuotaNotifier.swift" \
+    "$BASE_DIR/SettingsFormLayout.swift" "$BASE_DIR/SettingsWindow.swift" \
+    "$BASE_DIR/QuotaNotifier.swift" \
     -framework Cocoa -framework UserNotifications
 
 echo "==> 写入 Info.plist"

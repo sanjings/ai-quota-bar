@@ -1,4 +1,8 @@
 // 菜单「设置 Settings」打开的窗口。同时只保留一份；关掉之后再开会重新读文件。
+//
+// 分区、短说明和窗口高度见 SettingsFormLayout。内容放进滚动视图，
+// 窗口本身不超过屏幕可见区域，底部的「应用」「保存并关闭」靠滚动到达。
+// 「高级」默认折起，钥匙串服务名、缓存秒数和配置文件路径不排在首屏。
 
 import Cocoa
 
@@ -7,6 +11,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let onSaved: () -> Void
     private let onCheckUpdate: (@escaping (String) -> Void) -> Void
     private var controls: SettingsControls?
+    private var formStack: NSStackView?
+    private var formScroll: NSScrollView?
+    private var advancedContainer: NSStackView?
+    private var advancedDisclosure: NSButton?
+    private var didScrollToStart = false
     private static var shared: SettingsWindowController?
 
     static func show(
@@ -38,7 +47,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         self.onSaved = onSaved
         self.onCheckUpdate = onCheckUpdate
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 360),
+            contentRect: NSRect(x: 0, y: 0, width: SettingsFormLayout.windowWidth, height: 560),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
@@ -53,6 +62,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        if !didScrollToStart {
+            didScrollToStart = true
+            scrollToStart()
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, Self.shared === self else { return }
@@ -66,12 +83,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         stack.alignment = .leading
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let path = wrappingLabel(configPath, size: 11, color: .secondaryLabelColor)
-        path.lineBreakMode = .byTruncatingMiddle
-        stack.addArrangedSubview(path)
-        stack.setCustomSpacing(14, after: path)
 
         do {
             let root = try ConfigStore.load(from: configPath)
@@ -83,48 +94,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 saveCloseAction: #selector(saveCloseClicked),
                 checkAction: #selector(checkClicked))
             self.controls = controls
-            addSection(stack, title: "数据源", rows: [
-                sourceRow("Cursor", menu: controls.cursorMenu, detail: controls.cursorDetail),
-                sourceRow("ChatGPT", menu: controls.codexMenu, detail: controls.codexDetail),
-                sourceRow("DeepSeek", menu: controls.deepseekMenu, detail: controls.deepseekDetail),
-                sourceRow("Claude", menu: controls.claudeMenu, detail: controls.claudeDetail),
-                sourceRow("Antigravity", menu: controls.agyMenu, detail: controls.agyDetail),
-                labeledRow("DeepSeek 钥匙串服务名", controls.service),
-                labeledRow("Claude 钥匙串服务名", controls.claudeService),
-                labeledRow("低余额阈值", controls.lowBalance),
-            ])
-            addSection(stack, title: "显示", rows: [
-                controls.showBars,
-                labeledRow("进度条格数", controls.barWidth),
-            ])
-            addSection(stack, title: "阈值（%）", rows: [
-                labeledRow("预警", controls.warn),
-                labeledRow("危险", controls.danger),
-            ])
-            addSection(stack, title: "通知", rows: [
-                controls.notifications,
-                wrappingLabel(
-                    "沿用上面的「预警」「危险」和 DeepSeek「低余额阈值」，不另设数字。ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额，达到预警或危险（余额低于阈值，或官方标记为已无法请求）时各发一条系统通知。同一阈值在同一次重置周期里只发一次；用量掉下去又在 30 分钟内回来，不重复提醒。把阈值调低并保存后，下一轮刷新会按新阈值再发。关掉开关就不再发。通知失败时菜单栏照常更新。",
-                    size: 12,
-                    color: .secondaryLabelColor),
-            ])
-            addSection(stack, title: "缓存（秒）", rows: [
-                labeledRow("网络数据源", controls.cacheFetch),
-                labeledRow("本地数据源", controls.cacheLocal),
-            ])
-            addSection(stack, title: "更新", rows: [
-                controls.autoUpdate,
-                wrappingLabel(
-                    "关闭时只在菜单提示，点一下打开 Release 页面，不下载。勾选并保存后，若这个正式版带有 macOS zip，菜单改为「立即更新」：校验通过并经确认后才替换这一份安装目录里的程序文件，然后重新打开。config.json 和 cache 会保留。校验失败不会覆盖现有安装。",
-                    size: 12,
-                    color: .secondaryLabelColor),
-                controls.checkButton,
-                controls.updateStatus,
-            ])
-            let note = wrappingLabel(
-                "「应用」和「保存并关闭」都写入这份 config.json，下一轮刷新生效。「应用」不关窗口。直接关掉不会保存。",
-                size: 12,
-                color: .secondaryLabelColor)
+            for section in SettingsFormLayout.sections where !section.advanced {
+                addSection(stack, title: section.title, rows: section.rows.map {
+                    view(for: $0, controls: controls, configPath: configPath)
+                })
+            }
+            if let advanced = SettingsFormLayout.sections.first(where: \.advanced) {
+                addAdvanced(stack, section: advanced, controls: controls)
+            }
+            let note = wrappingLabel(SettingsFormLayout.saveHelp, size: 12, color: .secondaryLabelColor)
             stack.addArrangedSubview(note)
             let bottom = NSStackView(views: [controls.applyButton, controls.saveCloseButton, controls.status])
             bottom.orientation = .horizontal
@@ -139,28 +117,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 color: .secondaryLabelColor))
         }
 
-        let content = NSView()
-        content.addSubview(stack)
-        window?.contentView = content
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            stack.widthAnchor.constraint(equalToConstant: 440),
-        ])
-        content.layoutSubtreeIfNeeded()
-        let height = max(stack.fittingSize.height, 80)
-        window?.setContentSize(NSSize(width: 440, height: height))
+        mount(stack)
     }
 
     @objc private func applyClicked() {
-        _ = writeConfig()
+        finish(after: .apply)
     }
 
     @objc private func saveCloseClicked() {
-        guard writeConfig() else { return }
-        window?.close()
+        finish(after: .saveAndClose)
+    }
+
+    /// 「应用」停在窗口里。「保存并关闭」只在写入成功后关闭。
+    private func finish(after action: SettingsFormLayout.SaveAction) {
+        let succeeded = writeConfig()
+        if SettingsFormLayout.shouldCloseWindow(after: action, succeeded: succeeded) {
+            window?.close()
+        }
     }
 
     /// 校验通过才写入。失败时弹窗说明原因，调用方不要关窗口。
@@ -173,12 +146,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return false
         }
         guard
-            let low = requireNumber(controls.lowBalance, name: "低余额阈值"),
-            let width = requireNumber(controls.barWidth, name: "进度条格数"),
-            let warn = requireNumber(controls.warn, name: "预警"),
-            let danger = requireNumber(controls.danger, name: "危险"),
-            let fetch = requireNumber(controls.cacheFetch, name: "网络数据源缓存"),
-            let local = requireNumber(controls.cacheLocal, name: "本地数据源缓存")
+            let low = requireNumber(controls.lowBalance, name: SettingsFormLayout.fieldLabel(for: .lowBalance)),
+            let width = requireNumber(controls.barWidth, name: SettingsFormLayout.fieldLabel(for: .barWidth)),
+            let warn = requireNumber(controls.warn, name: SettingsFormLayout.fieldLabel(for: .warn)),
+            let danger = requireNumber(controls.danger, name: SettingsFormLayout.fieldLabel(for: .danger)),
+            let fetch = requireNumber(controls.cacheFetch, name: SettingsFormLayout.fieldLabel(for: .cacheFetch)),
+            let local = requireNumber(controls.cacheLocal, name: SettingsFormLayout.fieldLabel(for: .cacheLocal))
         else { return false }
 
         let form = ConfigStore.Form(
@@ -223,6 +196,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    @objc private func toggleAdvanced(_ sender: NSButton) {
+        guard let disclosure = advancedDisclosure else { return }
+        if sender !== disclosure {
+            disclosure.state = disclosure.state == .on ? .off : .on
+        }
+        advancedContainer?.isHidden = disclosure.state != .on
+        resizeDocument()
+    }
+
     private func requireNumber(_ field: NSTextField, name: String) -> NSNumber? {
         if let number = ConfigStore.parseNumber(field.stringValue) {
             return number
@@ -252,6 +234,180 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             }
         }
     }
+
+    private func addAdvanced(_ stack: NSStackView, section: SettingsFormLayout.Section, controls: SettingsControls) {
+        let disclosure = NSButton()
+        disclosure.setButtonType(.onOff)
+        disclosure.bezelStyle = .disclosure
+        disclosure.title = ""
+        disclosure.setAccessibilityLabel(section.title)
+        disclosure.state = SettingsFormLayout.advancedStartsCollapsed ? .off : .on
+        disclosure.target = self
+        disclosure.action = #selector(toggleAdvanced(_:))
+
+        let title = NSButton()
+        title.title = section.title
+        title.setButtonType(.momentaryChange)
+        title.isBordered = false
+        title.font = .boldSystemFont(ofSize: 13)
+        title.target = self
+        title.action = #selector(toggleAdvanced(_:))
+
+        let header = NSStackView(views: [disclosure, title])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 4
+        stack.addArrangedSubview(header)
+        stack.setCustomSpacing(4, after: header)
+
+        let box = NSStackView()
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.spacing = 8
+        box.edgeInsets = NSEdgeInsets(top: 2, left: 18, bottom: 4, right: 0)
+        for row in section.rows {
+            box.addArrangedSubview(view(for: row, controls: controls, configPath: configPath))
+        }
+        box.isHidden = SettingsFormLayout.advancedStartsCollapsed
+        stack.addArrangedSubview(box)
+        stack.setCustomSpacing(14, after: box)
+        advancedDisclosure = disclosure
+        advancedContainer = box
+    }
+
+    private func view(
+        for row: SettingsFormLayout.Row,
+        controls: SettingsControls,
+        configPath: String
+    ) -> NSView {
+        switch row {
+        case .source(let source):
+            return sourceRow(source.title, menu: controls.menuButton(source), detail: controls.detailButton(source))
+        case .notifications:
+            return controls.notifications
+        case .notificationHelp:
+            return wrappingLabel(SettingsFormLayout.notificationHelp, size: 12, color: .secondaryLabelColor)
+        case .warn:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.warn)
+        case .danger:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.danger)
+        case .lowBalance:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.lowBalance)
+        case .showBars:
+            return controls.showBars
+        case .barWidth:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.barWidth)
+        case .autoUpdate:
+            return controls.autoUpdate
+        case .updateHelp:
+            return wrappingLabel(SettingsFormLayout.updateHelp, size: 12, color: .secondaryLabelColor)
+        case .checkUpdate:
+            return controls.checkButton
+        case .updateStatus:
+            return controls.updateStatus
+        case .advancedHint:
+            return wrappingLabel(SettingsFormLayout.advancedHint, size: 12, color: .secondaryLabelColor)
+        case .deepseekService:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.service)
+        case .claudeService:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.claudeService)
+        case .cacheFetch:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.cacheFetch)
+        case .cacheLocal:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.cacheLocal)
+        case .configPath:
+            return pathRow(SettingsFormLayout.fieldLabel(for: row), configPath)
+        }
+    }
+
+    /// 窗口先放到可见区域的上限里排一次版，再按内容收缩。文档更高时在窗口里滚动。
+    private func mount(_ stack: NSStackView) {
+        let width = CGFloat(SettingsFormLayout.windowWidth)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.setContentHuggingPriority(.required, for: .vertical)
+        stack.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        let document = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        document.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: document.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            stack.widthAnchor.constraint(equalToConstant: width),
+        ])
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = true
+        scroll.borderType = .noBorder
+        scroll.backgroundColor = .windowBackgroundColor
+
+        let clip = FlippedClipView()
+        clip.drawsBackground = false
+        scroll.contentView = clip
+        scroll.documentView = document
+        document.autoresizingMask = []
+
+        let content = NSView()
+        content.addSubview(scroll)
+        window?.contentView = content
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
+        let visible = NSScreen.main?.visibleFrame.height ?? CGFloat(SettingsFormLayout.referenceVisibleHeight())
+        let cap = CGFloat(SettingsFormLayout.maxContentHeight(visibleHeight: Double(visible)))
+        window?.setContentSize(NSSize(width: width, height: max(cap, CGFloat(SettingsFormLayout.minimumContentHeight))))
+        formStack = stack
+        formScroll = scroll
+        content.layoutSubtreeIfNeeded()
+        resizeDocument()
+
+        let height = CGFloat(SettingsFormLayout.contentHeight(
+            fitting: Double(document.frame.height),
+            visibleHeight: Double(visible)))
+        window?.setContentSize(NSSize(width: width, height: height))
+        content.layoutSubtreeIfNeeded()
+        resizeDocument()
+        scrollToStart(scroll)
+    }
+
+    private func resizeDocument() {
+        guard let stack = formStack, let document = formScroll?.documentView else { return }
+        let width = CGFloat(SettingsFormLayout.windowWidth)
+        stack.layoutSubtreeIfNeeded()
+        let fitted = max(stack.fittingSize.height, CGFloat(SettingsFormLayout.minimumContentHeight))
+        document.setFrameSize(NSSize(width: width, height: fitted))
+        document.autoresizingMask = []
+        if let scroll = formScroll {
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func scrollToStart() {
+        guard let scroll = formScroll else { return }
+        scrollToStart(scroll)
+    }
+
+    private func scrollToStart(_ scroll: NSScrollView) {
+        let clip = scroll.contentView
+        clip.scroll(to: .zero)
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+
+private final class FlippedClipView: NSClipView {
+    override var isFlipped: Bool { true }
+}
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 private final class SettingsControls {
@@ -307,14 +463,34 @@ private final class SettingsControls {
         checkButton = NSButton(title: "检查更新", target: target, action: checkAction)
         checkButton.bezelStyle = .rounded
         updateStatus = wrappingLabel("检查更新后会显示结果。", size: 12, color: .secondaryLabelColor)
-        applyButton = NSButton(title: "应用", target: target, action: applyAction)
+        applyButton = NSButton(title: SettingsFormLayout.applyTitle, target: target, action: applyAction)
         applyButton.bezelStyle = .rounded
-        saveCloseButton = NSButton(title: "保存并关闭", target: target, action: saveCloseAction)
+        saveCloseButton = NSButton(title: SettingsFormLayout.saveAndCloseTitle, target: target, action: saveCloseAction)
         saveCloseButton.bezelStyle = .rounded
         saveCloseButton.keyEquivalent = "\r"
         status = NSTextField(labelWithString: "")
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
+    }
+
+    func menuButton(_ source: SettingsFormLayout.SourceID) -> NSButton {
+        switch source {
+        case .cursor: return cursorMenu
+        case .codex: return codexMenu
+        case .deepseek: return deepseekMenu
+        case .claude: return claudeMenu
+        case .agy: return agyMenu
+        }
+    }
+
+    func detailButton(_ source: SettingsFormLayout.SourceID) -> NSButton {
+        switch source {
+        case .cursor: return cursorDetail
+        case .codex: return codexDetail
+        case .deepseek: return deepseekDetail
+        case .claude: return claudeDetail
+        case .agy: return agyDetail
+        }
     }
 }
 
@@ -352,6 +528,27 @@ private func labeledRow(_ title: String, _ field: NSTextField) -> NSStackView {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.widthAnchor.constraint(equalToConstant: 176).isActive = true
     let row = NSStackView(views: [label, field])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 8
+    return row
+}
+
+private func pathRow(_ title: String, _ path: String) -> NSStackView {
+    let label = NSTextField(labelWithString: title)
+    label.font = .systemFont(ofSize: 13)
+    label.alignment = .right
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.widthAnchor.constraint(equalToConstant: 176).isActive = true
+    let value = NSTextField(labelWithString: path)
+    value.font = .systemFont(ofSize: 11)
+    value.textColor = .secondaryLabelColor
+    value.lineBreakMode = .byTruncatingMiddle
+    value.maximumNumberOfLines = 1
+    value.translatesAutoresizingMaskIntoConstraints = false
+    value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    value.widthAnchor.constraint(equalToConstant: 180).isActive = true
+    let row = NSStackView(views: [label, value])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 8

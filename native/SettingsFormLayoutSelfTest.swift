@@ -96,7 +96,7 @@ extension SettingsFormLayout {
         let expectedNotification = "达到预警、危险，或余额低于阈值时各提醒一次。同一重置周期不重复。关掉后不再发送。"
         let expectedUpdate = "默认只在菜单提示，点一下打开 Release 页面。勾选并保存后，确认过才会安装，配置和缓存会保留。"
         let expectedSave = "「应用」写入后不关窗口，下一轮刷新生效。「保存并关闭」成功后才关闭。直接关掉不会保存。"
-        let expectedAdvanced = "服务名要和钥匙串条目一致。缓存秒数一般不用改。"
+        let expectedAdvanced = "服务名要和钥匙串条目一致。网络缓存最低 60 秒，一般不用改。"
         if notificationHelp != expectedNotification || updateHelp != expectedUpdate
             || saveHelp != expectedSave || advancedHint != expectedAdvanced {
             throw SettingsFormLayoutTestFailure(description: "说明文案应是短句")

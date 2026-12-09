@@ -68,6 +68,47 @@ extension ConfigStore {
             throw SettingsConfigTestFailure(description: "缺省配置不正确")
         }
 
+        if defaults.cacheFetch.intValue != 300 || defaults.cacheFetchClamped {
+            throw SettingsConfigTestFailure(description: "缺省网络缓存应为 300 秒且未钳制")
+        }
+        if defaultCacheFetchSeconds != 300 || minimumCacheFetchSeconds != 60 {
+            throw SettingsConfigTestFailure(description: "网络缓存默认值/下限常量不对")
+        }
+        for small in [NSNumber(value: -10), NSNumber(value: 0), NSNumber(value: 10), NSNumber(value: 59.5)] {
+            let clamped = clampCacheFetch(small)
+            if clamped.value.intValue != 60 || !clamped.clamped {
+                throw SettingsConfigTestFailure(description: "小于 60 秒的值应钳制到 60 并标记 clamped：\(small)")
+            }
+        }
+        for valid in [NSNumber(value: 60), NSNumber(value: 300), NSNumber(value: 600)] {
+            let kept = clampCacheFetch(valid)
+            if kept.value.doubleValue != valid.doubleValue || kept.clamped {
+                throw SettingsConfigTestFailure(description: "不低于 60 秒的值应保持原值：\(valid)")
+            }
+        }
+        let boolClamped = clampCacheFetch(NSNumber(value: true))
+        if boolClamped.value.intValue != 300 || boolClamped.clamped {
+            throw SettingsConfigTestFailure(description: "布尔值不应按数字钳制，应回退默认 300")
+        }
+
+        let lowConfigURL = root.appendingPathComponent("low-fetch.json")
+        try #"{"display":{"cacheSeconds":{"fetch":10,"local":20}}}"#.write(
+            to: lowConfigURL, atomically: true, encoding: .utf8)
+        let lowLoaded = try load(from: lowConfigURL.path)
+        var lowForm = Form.read(from: lowLoaded)
+        if lowForm.cacheFetch.intValue != 60 || !lowForm.cacheFetchClamped {
+            throw SettingsConfigTestFailure(description: "读取小于 60 的 fetch 缓存应钳制到 60 并标出被钳制")
+        }
+        lowForm.cacheFetch = NSNumber(value: 5)
+        lowForm.write(into: lowLoaded)
+        try save(lowLoaded, to: lowConfigURL.path)
+        let lowSaved = try load(from: lowConfigURL.path)
+        let lowDisplay = lowSaved["display"] as? NSDictionary
+        let lowCache = lowDisplay?["cacheSeconds"] as? NSDictionary
+        if (lowCache?["fetch"] as? NSNumber)?.intValue != 60 {
+            throw SettingsConfigTestFailure(description: "写入小于 60 的 fetch 缓存时应强制钳制到 60")
+        }
+
         let bad = root.appendingPathComponent("bad.json")
         try "not-json".write(to: bad, atomically: true, encoding: .utf8)
         var rejected = false

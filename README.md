@@ -162,7 +162,7 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 | `claude.keychainService` | `claude-session-key` | Keychain 条目的服务名 |
 | `agy.menu` / `agy.detail` | `false` | 菜单栏只显示 Gemini 5 小时和 Gemini 7 天。详情列出全部额度桶。默认都关 |
 | `agy.enabled` | `false` | 同上。没有 `menu` 和 `detail` 时两处都跟着它 |
-| `display.cacheSeconds.fetch` | `300` | 网络类数据源的缓存秒数 |
+| `display.cacheSeconds.fetch` | `300` | 网络类数据源的缓存秒数（最低 60 秒，低于 60 秒会被自动钳制） |
 | `display.cacheSeconds.local` | `20` | 本地类数据源（ChatGPT）的缓存秒数 |
 | `display.showBars` | `true` | 下拉菜单中是否显示进度条 |
 | `display.barWidth` | `8` | 进度条格数 |
@@ -175,6 +175,12 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 **刷新节奏**：App 每 60 秒调用一次取数脚本；网络类（Cursor 双池与 Grok Bot、DeepSeek、Claude、Antigravity）由 300 秒
 缓存挡住不重复发请求。Grok Bot 跟 Cursor 双池放在同一次结果里，共用这一档缓存。Antigravity 到点才运行一次官方 `agy --print /usage`，超时 30 秒。本地类（ChatGPT）每次重读（成本≈0）。新增数据源只需在
 `lib/report.py` 中决定归 fetch 还是 local 档。
+
+**防风控机制**：为避免在凭据失效、风控拦截或限流期间高频重打未公开接口，程序内置三项保护：
+
+- **401 / 403 同凭据熔断**：Claude、Cursor、DeepSeek 返回 HTTP 401 或 403（含 Cloudflare / 风控 403）时，会在 `cache/state.json` 记录熔断状态与当前凭据的 SHA-256 指纹（不保存凭据原文）。熔断期间后台定时刷新会跳过该数据源的远程请求并维持原有错误提示；更换凭据，或点击「手动刷新」/ 通过配置弹窗重新验证后解除并重新请求。
+- **429 指数退避**：网络数据源返回 HTTP 429 时进入冷却期，按 15 分钟 → 30 分钟 → 60 分钟（封顶）指数退避；若响应带有合法 `Retry-After`（秒数或 HTTP 日期），取较大值并同样以 60 分钟封顶。冷却期内跳过远程请求并继续用缓存降级展示，成功取数后重置退避计数；「手动刷新」可绕过退避尝试一次。
+- **抓取缓存最低 60 秒**：`display.cacheSeconds.fetch` 默认 300 秒，无论在 `config.json` 还是设置面板中都强制不低于 60 秒，设置面板低于 60 秒时会显式提示并钳制为 60 秒。
 
 ### Antigravity 额度
 
@@ -507,3 +513,9 @@ Cursor 的额度接口（月度双池，以及 Grok Bot 周额度 `GetSandUsageS
 ChatGPT 的额度数据依赖 Codex CLI 的本地会话记录格式，同样可能随版本变更；
 Claude 的订阅用量来自 claude.ai 用量页的未公开接口（`/api/organizations/{uuid}/usage`），同样可能变更。它不是 Admin API，也不是预付费余额；
 DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。程序已对字段做容错处理，取不到时降级显示而非崩溃。
+
+---
+
+## 免责声明
+
+本项目为非官方的开源工具，与 **OpenAI**、**Anthropic**、**Cursor**、**DeepSeek**、**Google** 均无任何隶属、合作、赞助或背书关系。文中及应用界面提及的所有产品名称、服务名称与商标均归各自权利人所有，仅用于标识对应的数据来源。

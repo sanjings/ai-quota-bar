@@ -16,8 +16,10 @@
 """
 
 import base64
+import email.utils
 import hashlib
 import json
+import math
 import os
 import select
 import signal
@@ -28,7 +30,7 @@ import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -86,6 +88,11 @@ AGY_LABELS = (
 )
 AGY_SETUP_HINT = "需要本机已安装并登录的官方 Antigravity"
 
+FETCH_CACHE_DEFAULT_SECONDS = 300
+FETCH_CACHE_MIN_SECONDS = 60
+BACKOFF_BASE_SECONDS = 15 * 60
+BACKOFF_MAX_SECONDS = 60 * 60
+
 DEFAULT_CONFIG = {
     "cursor": {"enabled": True},
     "deepseek": {
@@ -104,7 +111,7 @@ DEFAULT_CONFIG = {
         # local=纯本地读取的 provider（ChatGPT 扫 Codex 会话文件，成本≈0）。
         # App 每 60s 调用一次：local 档必然过期 → 重读；fetch 档命中 → 不发请求。
         # 新增 provider 只需决定归哪档，App 侧无需感知。
-        "cacheSeconds": {"fetch": 300, "local": 20},
+        "cacheSeconds": {"fetch": FETCH_CACHE_DEFAULT_SECONDS, "local": 20},
         "showBars": True,
         "barWidth": 8,
     },
@@ -144,19 +151,49 @@ def deep_merge(base, override):
     return out
 
 
+def clamp_fetch_cache_seconds(value):
+    """网络抓取缓存间隔下限 60 秒；非数字或非有限值回退默认 300 秒。"""
+    if isinstance(value, bool):
+        return FETCH_CACHE_DEFAULT_SECONDS
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return FETCH_CACHE_DEFAULT_SECONDS
+    if not math.isfinite(seconds):
+        return FETCH_CACHE_DEFAULT_SECONDS
+    if seconds < FETCH_CACHE_MIN_SECONDS:
+        return FETCH_CACHE_MIN_SECONDS
+    return int(seconds) if seconds.is_integer() else seconds
+
+
+def normalize_config(user_cfg):
+    cfg = deep_merge(DEFAULT_CONFIG, user_cfg if isinstance(user_cfg, dict) else {})
+    display = cfg.get("display")
+    if not isinstance(display, dict):
+        display = dict(DEFAULT_CONFIG["display"])
+        cfg["display"] = display
+    cache = display.get("cacheSeconds")
+    if not isinstance(cache, dict):
+        cache = dict(DEFAULT_CONFIG["display"]["cacheSeconds"])
+        display["cacheSeconds"] = cache
+    cache["fetch"] = clamp_fetch_cache_seconds(cache.get("fetch"))
+    return cfg
+
+
 def load_config():
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
             user_cfg = json.load(handle)
     except Exception:
         user_cfg = {}
-    return deep_merge(DEFAULT_CONFIG, user_cfg)
+    return normalize_config(user_cfg)
 
 
 def load_state():
     try:
         with open(STATE_PATH, "r", encoding="utf-8") as handle:
-            return json.load(handle)
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -176,6 +213,15 @@ def save_state(state):
 # 网络
 # --------------------------------------------------------------------------
 
+class HttpStatusError(RuntimeError):
+    """带 HTTP 状态码与 Retry-After 头的请求错误，供熔断与 429 退避判定。"""
+
+    def __init__(self, status, message=None, retry_after=None):
+        super().__init__(message or ("HTTP %s" % status))
+        self.status = status
+        self.retry_after = retry_after
+
+
 def http_json(url, method="GET", headers=None, payload=None, timeout=12):
     data = None
     hdrs = dict(headers or {})
@@ -187,7 +233,8 @@ def http_json(url, method="GET", headers=None, payload=None, timeout=12):
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        raise RuntimeError("HTTP %s" % exc.code)
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+        raise HttpStatusError(exc.code, retry_after=retry_after)
     except urllib.error.URLError as exc:
         raise RuntimeError("网络不可达（%s）" % exc.reason)
     return json.loads(raw)
@@ -199,6 +246,10 @@ def http_json(url, method="GET", headers=None, payload=None, timeout=12):
 
 class CredentialError(RuntimeError):
     """凭证缺失或失效：不降级显示旧值，必须让用户看到可执行的提示。"""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 def read_cursor_plan_label():
     """套餐显示名。只读 membership 代码，不读 token。读不到就返回 Cursor。"""
@@ -335,9 +386,11 @@ def fetch_cursor():
     except RuntimeError as exc:
         # 401 通常是 token 到期或被撤销（重新登录 Cursor 会让旧 token 失效）。
         # 给可执行的提示，而不是把上一轮的旧百分比当成真值继续显示。
-        if "401" in str(exc):
+        status = getattr(exc, "status", None)
+        if status == 401 or (status is None and "401" in str(exc)):
             raise CredentialError(
-                "Cursor token 已失效（到期或在 Cursor 里重新登录过）")
+                "Cursor token 已失效（到期或在 Cursor 里重新登录过）",
+                status=401)
         raise
     plan = data.get("planUsage") or {}
     return {
@@ -418,7 +471,7 @@ def current_cred_id(reader):
     """当前 Keychain 凭证的指纹。缺失或读失败返回 None，缓存不得当成新鲜。"""
     try:
         return cred_id(reader())
-    except CredentialError:
+    except (CredentialError, RuntimeError):
         return None
 
 
@@ -524,9 +577,11 @@ def fetch_deepseek(service):
     except RuntimeError as exc:
         # 401 = 密钥被删除/重建，或账号异常。这属于凭证问题，不能拿上一次的
         # 余额继续显示（那会让人以为钱还在）。
-        if "401" in str(exc):
+        status = getattr(exc, "status", None)
+        if status == 401 or (status is None and "401" in str(exc)):
             raise CredentialError(
-                "DeepSeek 密钥已失效（可能被删除或重建）：见 README「配置 DeepSeek 密钥」")
+                "DeepSeek 密钥已失效（可能被删除或重建）：见 README「配置 DeepSeek 密钥」",
+                status=401)
         raise
     infos = data.get("balance_infos") or []
     info = infos[0] if infos else {}
@@ -741,10 +796,15 @@ def claude_interpret(status, data):
             err_message = err.get("message") or ""
         elif data.get("type") == "error":
             err_type = "error"
+    auth_status = status if status in (401, 403) else None
     if err_type == "permission_error":
-        raise CredentialError("没有订阅用量权限（%s）" % (err_message or "该组织不能查询用量"))
+        raise CredentialError(
+            "没有订阅用量权限（%s）" % (err_message or "该组织不能查询用量"),
+            status=auth_status)
     if err_type in ("authentication_error", "unauthorized") or status in (401, 403):
-        raise CredentialError("Claude 密钥已失效（登录已过期或已退出）")
+        raise CredentialError(
+            "Claude 密钥已失效（登录已过期或已退出）",
+            status=auth_status)
     if err_type:
         raise RuntimeError(err_message or "Claude 接口返回错误")
     if status >= 400:
@@ -761,6 +821,7 @@ def claude_request(url, session_key):
         "User-Agent": "AI-Quota-Bar",
     }
     request = urllib.request.Request(url, headers=headers, method="GET")
+    retry_after = None
     try:
         with urllib.request.urlopen(request, timeout=12) as response:
             raw = response.read().decode("utf-8", errors="replace")
@@ -768,13 +829,23 @@ def claude_request(url, session_key):
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace")
         status = exc.code
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
     except urllib.error.URLError as exc:
         raise RuntimeError("网络不可达（%s）" % exc.reason)
     try:
         data = json.loads(raw) if raw.strip() else None
     except ValueError:
         data = None
-    return claude_interpret(status, data)
+    try:
+        return claude_interpret(status, data)
+    except CredentialError as exc:
+        if exc.status is None and status in (401, 403):
+            exc.status = status
+        raise
+    except RuntimeError as exc:
+        if status in (401, 403, 429):
+            raise HttpStatusError(status, str(exc), retry_after=retry_after)
+        raise
 
 
 def fetch_claude_usage(session_key, request=None):
@@ -1301,6 +1372,141 @@ def text_width(s, size):
 # 主流程
 # --------------------------------------------------------------------------
 
+def parse_retry_after(header_value, now=None):
+    """解析 Retry-After 头（非负整数秒或 HTTP 日期），返回冷却秒数；非法返回 None。"""
+    if header_value is None:
+        return None
+    text = str(header_value).strip()
+    if not text:
+        return None
+    if text.isascii() and text.isdigit():
+        return float(int(text))
+    try:
+        parsed = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    now = time.time() if now is None else float(now)
+    delta = parsed.timestamp() - now
+    if not math.isfinite(delta):
+        return None
+    return max(0.0, delta)
+
+
+def compute_backoff_seconds(count, retry_after=None, now=None):
+    """429 指数退避（15m → 30m → 60m 封顶）；含合法 Retry-After 时取较大值并封顶 60m。"""
+    step = max(1, int(count))
+    delay = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * (2 ** min(step - 1, 10)))
+    parsed = parse_retry_after(retry_after, now=now)
+    if parsed is not None:
+        delay = max(delay, parsed)
+    return min(float(BACKOFF_MAX_SECONDS), float(delay))
+
+
+def _guardrails_entry(state, key):
+    if not isinstance(state, dict):
+        return None
+    guardrails = state.get("guardrails")
+    if not isinstance(guardrails, dict):
+        return None
+    entry = guardrails.get(key)
+    return entry if isinstance(entry, dict) else None
+
+
+def _read_circuit(state, key):
+    entry = _guardrails_entry(state, key)
+    circuit = entry.get("circuit") if entry else None
+    if not isinstance(circuit, dict):
+        return None
+    status = circuit.get("status")
+    cid = circuit.get("credId")
+    error = circuit.get("error")
+    if isinstance(status, bool) or status not in (401, 403):
+        return None
+    if not isinstance(cid, str) or not cid:
+        return None
+    if not isinstance(error, str) or not error:
+        return None
+    return {"status": status, "credId": cid, "error": error}
+
+
+def _read_backoff(state, key):
+    entry = _guardrails_entry(state, key)
+    backoff = entry.get("backoff") if entry else None
+    if not isinstance(backoff, dict):
+        return None
+    count = backoff.get("count")
+    until = backoff.get("until")
+    error = backoff.get("error")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        return None
+    if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        return None
+    if not isinstance(error, str) or not error:
+        error = "HTTP 429"
+    return {"count": count, "until": float(until), "error": error}
+
+
+def _ensure_guardrails_entry(state, key):
+    guardrails = state.get("guardrails")
+    if not isinstance(guardrails, dict):
+        guardrails = {}
+        state["guardrails"] = guardrails
+    entry = guardrails.get(key)
+    if not isinstance(entry, dict):
+        entry = {}
+        guardrails[key] = entry
+    return entry
+
+
+def _cleanup_guardrails_entry(state, key):
+    guardrails = state.get("guardrails")
+    if not isinstance(guardrails, dict):
+        return
+    entry = guardrails.get(key)
+    if isinstance(entry, dict) and not entry:
+        guardrails.pop(key, None)
+    if not guardrails:
+        state.pop("guardrails", None)
+
+
+def _set_circuit(state, key, status, cid, error, now):
+    entry = _ensure_guardrails_entry(state, key)
+    entry["circuit"] = {
+        "status": int(status),
+        "credId": cid,
+        "error": error,
+        "ts": now,
+    }
+
+
+def _clear_circuit(state, key):
+    entry = _guardrails_entry(state, key)
+    if entry is not None:
+        entry.pop("circuit", None)
+        _cleanup_guardrails_entry(state, key)
+
+
+def _set_backoff(state, key, count, until, error, now):
+    entry = _ensure_guardrails_entry(state, key)
+    entry["backoff"] = {
+        "count": int(count),
+        "until": float(until),
+        "error": error,
+        "ts": now,
+    }
+
+
+def _clear_backoff(state, key):
+    entry = _guardrails_entry(state, key)
+    if entry is not None:
+        entry.pop("backoff", None)
+        _cleanup_guardrails_entry(state, key)
+
+
 def resolve(enabled, fetcher, cached, fresh):
     """返回 (data, error, stale, drop_cache)。fresh 由调用方按该 provider 的 TTL 判断。
 
@@ -1319,6 +1525,75 @@ def resolve(enabled, fetcher, cached, fresh):
         if cached:
             return cached, str(exc), True, False
         return None, str(exc), False, False
+
+
+def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
+                    current_cid=None, manual=False, now=None):
+    """网络数据源取数：带 401/403 同凭据熔断与 429 指数退避，并就地更新 state。"""
+    if not enabled:
+        return None, None, False, False
+
+    now = time.time() if now is None else float(now)
+    cached = cached if isinstance(cached, dict) else None
+    fallback_cached = cached
+    if (fallback_cached and (fallback_cached.get("error") or (
+            current_cid is not None and fallback_cached.get("credId")
+            and fallback_cached.get("credId") != current_cid))):
+        fallback_cached = None
+
+    circuit = _read_circuit(state, key)
+    backoff = _read_backoff(state, key)
+
+    if circuit is not None:
+        if current_cid is None or current_cid != circuit["credId"]:
+            _clear_circuit(state, key)
+            circuit = None
+        elif manual:
+            _clear_circuit(state, key)
+            circuit = None
+            fresh = False
+        else:
+            if fallback_cached:
+                return fallback_cached, circuit["error"], True, False
+            return None, circuit["error"], False, False
+
+    if backoff is not None and now < backoff["until"]:
+        if manual:
+            fresh = False
+        else:
+            if fallback_cached:
+                return fallback_cached, backoff["error"], True, False
+            return None, backoff["error"], False, False
+
+    if fresh and cached:
+        return cached, None, False, False
+
+    try:
+        data = fetcher()
+    except CredentialError as exc:
+        status = getattr(exc, "status", None)
+        if status in (401, 403) and current_cid:
+            _set_circuit(state, key, status, current_cid, str(exc), now)
+            _clear_backoff(state, key)
+        return None, str(exc), False, True
+    except Exception as exc:
+        status = getattr(exc, "status", None)
+        if status in (401, 403) and current_cid:
+            _set_circuit(state, key, status, current_cid, str(exc), now)
+            _clear_backoff(state, key)
+        elif status == 429:
+            prev_count = backoff["count"] if backoff is not None else 0
+            count = prev_count + 1
+            delay = compute_backoff_seconds(
+                count, getattr(exc, "retry_after", None), now=now)
+            _set_backoff(state, key, count, now + delay, str(exc), now)
+        if fallback_cached:
+            return fallback_cached, str(exc), True, False
+        return None, str(exc), False, False
+
+    _clear_circuit(state, key)
+    _clear_backoff(state, key)
+    return data, None, False, False
 
 
 # --------------------------------------------------------------------------
@@ -2421,6 +2696,268 @@ def _expect_source_order(expect):
            "自定义详情顺序不对：%s" % _detail_source_sequence(custom_payload["menu"]))
 
 
+def _expect_guardrails(expect):
+    """401/403 同凭据熔断、429 指数退避、state 容错与 fetch 缓存 60s 下限。"""
+    import shutil
+    import tempfile
+
+    # 1. display.cacheSeconds.fetch 下限 60 秒，默认仍 300 秒
+    expect(clamp_fetch_cache_seconds(0) == 60, "0 秒应钳制到 60")
+    expect(clamp_fetch_cache_seconds(10) == 60, "10 秒应钳制到 60")
+    expect(clamp_fetch_cache_seconds(-5) == 60, "负数应钳制到 60")
+    expect(clamp_fetch_cache_seconds(59) == 60, "59 秒应钳制到 60")
+    expect(clamp_fetch_cache_seconds(59.9) == 60, "59.9 秒应钳制到 60")
+    expect(clamp_fetch_cache_seconds(60) == 60, "60 秒应保留")
+    expect(clamp_fetch_cache_seconds(300) == 300, "默认 300 秒应保留")
+    expect(clamp_fetch_cache_seconds(600) == 600, "大于 60 的值应保留")
+    expect(clamp_fetch_cache_seconds("bad") == 300, "非法字符串应回退 300")
+    expect(clamp_fetch_cache_seconds(None) == 300, "缺失值应回退 300")
+    expect(clamp_fetch_cache_seconds(True) == 300, "布尔值不应按数字处理")
+    expect(clamp_fetch_cache_seconds(float("nan")) == 300, "NaN 应回退 300")
+    expect(normalize_config({})["display"]["cacheSeconds"]["fetch"] == 300,
+           "空配置默认 fetch 缓存应为 300")
+    expect(normalize_config({"display": {"cacheSeconds": {"fetch": 10}}})
+           ["display"]["cacheSeconds"]["fetch"] == 60,
+           "config 中小于 60 的 fetch 缓存应钳制到 60")
+
+    # 2. 401/403 状态传递与同凭据熔断
+    for code in (401, 403):
+        try:
+            claude_interpret(code, None)
+            expect(False, "Claude %d 应抛出 CredentialError" % code)
+        except CredentialError as exc:
+            expect(exc.status == code, "Claude %d 应保留状态码：%r" % (code, exc.status))
+
+    raw_secret_a = "sk-ant-sid01-SUPER-SECRET-TOKEN-A"
+    raw_secret_b = "sk-ant-sid01-SUPER-SECRET-TOKEN-B"
+    cid_a = cred_id(raw_secret_a)
+    cid_b = cred_id(raw_secret_b)
+    state = {}
+    calls = {"n": 0}
+
+    def claude_403():
+        calls["n"] += 1
+        raise CredentialError("Claude 密钥已失效（登录已过期或已退出）", status=403)
+
+    data, err, stale, drop = resolve_guarded(
+        "claude", True, claude_403, {"ts": 1, "credId": cid_a, "session": {"pct": 10}},
+        False, state, current_cid=cid_a, manual=False, now=1000.0)
+    expect(calls["n"] == 1 and data is None and drop and not stale and "密钥已失效" in err,
+           "首次 403 应抛错并丢弃旧缓存")
+    dumped_state = json.dumps(state, ensure_ascii=False)
+    expect(raw_secret_a not in dumped_state and cid_a in dumped_state,
+           "state.json 只能存凭据哈希指纹，严禁出现原文")
+    expect(_read_circuit(state, "claude")["status"] == 403, "应记录 403 熔断状态")
+
+    # 后台定时刷新同 credId：跳过远程请求，维持原错误提示
+    data, err, stale, drop = resolve_guarded(
+        "claude", True, claude_403, None, False, state,
+        current_cid=cid_a, manual=False, now=1060.0)
+    expect(calls["n"] == 1 and data is None and not stale and not drop and "密钥已失效" in err,
+           "同 credId 熔断期间后台刷新应跳过远程请求并维持错误提示")
+
+    # 手动刷新：绕过/解除熔断并重新请求一次；若仍 403 则继续熔断
+    data, err, stale, drop = resolve_guarded(
+        "claude", True, claude_403, None, False, state,
+        current_cid=cid_a, manual=True, now=1120.0)
+    expect(calls["n"] == 2 and data is None and drop and _read_circuit(state, "claude") is not None,
+           "手动刷新应重新请求一次，仍 403 时维持熔断")
+
+    # 更换凭据（credId 变化）：自动解除熔断并重新请求
+    def claude_ok():
+        calls["n"] += 1
+        return {"ts": 1200.0, "credId": cid_b, "session": {"pct": 22}, "error": None}
+
+    data, err, stale, drop = resolve_guarded(
+        "claude", True, claude_ok, None, False, state,
+        current_cid=cid_b, manual=False, now=1200.0)
+    expect(calls["n"] == 3 and err is None and data["session"]["pct"] == 22,
+           "更换凭据后应自动解除熔断并成功取数")
+    expect(_read_circuit(state, "claude") is None and "guardrails" not in state,
+           "成功后应清除熔断记录")
+
+    # DeepSeek 401 同样触发同凭据熔断，后台跳过，更换凭据解除
+    ds_auth_state = {}
+    ds_auth_calls = {"n": 0}
+
+    def ds_401():
+        ds_auth_calls["n"] += 1
+        raise CredentialError("DeepSeek 密钥已失效", status=401)
+
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_401, {"ts": 1, "credId": cid_a, "total": "9.0"},
+        False, ds_auth_state, current_cid=cid_a, manual=False, now=1500.0)
+    expect(ds_auth_calls["n"] == 1 and data is None and drop and not stale
+           and _read_circuit(ds_auth_state, "deepseek")["status"] == 401,
+           "DeepSeek 401 应丢缓存并记录 401 熔断")
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_401, None, False, ds_auth_state,
+        current_cid=cid_a, manual=False, now=1560.0)
+    expect(ds_auth_calls["n"] == 1 and data is None and "密钥已失效" in err,
+           "DeepSeek 401 同凭据后台刷新应跳过远程请求")
+
+    # Cursor / DeepSeek 返回 403（如 Cloudflare/风控拦截）同样熔断并跳过后台刷新
+    cursor_calls = {"n": 0}
+    cursor_cached = {"ts": 100.0, "credId": cid_a, "modelsPct": 12.0}
+
+    def cursor_403():
+        cursor_calls["n"] += 1
+        raise HttpStatusError(403)
+
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, cursor_403, cursor_cached, False, state,
+        current_cid=cid_a, manual=False, now=2000.0)
+    expect(cursor_calls["n"] == 1 and stale and not drop and err == "HTTP 403",
+           "Cursor 403 应记录熔断并保留降级缓存")
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, cursor_403, cursor_cached, False, state,
+        current_cid=cid_a, manual=False, now=2060.0)
+    expect(cursor_calls["n"] == 1 and stale and data == cursor_cached and err == "HTTP 403",
+           "Cursor 403 熔断期内后台刷新应跳过远程请求")
+
+    # 手动刷新成功解除熔断
+    def cursor_ok():
+        cursor_calls["n"] += 1
+        return {"ts": 2100.0, "credId": cid_a, "modelsPct": 15.0}
+
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, cursor_ok, cursor_cached, False, state,
+        current_cid=cid_a, manual=True, now=2100.0)
+    expect(cursor_calls["n"] == 2 and err is None and not stale and data["modelsPct"] == 15.0,
+           "手动刷新成功后应解除 Cursor 熔断")
+    expect(_read_circuit(state, "cursor") is None, "Cursor 熔断应已清除")
+
+    # 3. 429 指数退避与 Retry-After 解析
+    base_now = 1700000000.0
+    expect(parse_retry_after("120", now=base_now) == 120.0, "秒数 Retry-After 应正确解析")
+    expect(parse_retry_after(" 0 ", now=base_now) == 0.0, "0 秒 Retry-After 应解析为 0")
+    future_http_date = email.utils.formatdate(base_now + 2400, usegmt=True)
+    parsed_date = parse_retry_after(future_http_date, now=base_now)
+    expect(parsed_date is not None and abs(parsed_date - 2400.0) <= 1.0,
+           "HTTP 日期 Retry-After 应正确解析：%r" % (parsed_date,))
+    past_http_date = email.utils.formatdate(base_now - 60, usegmt=True)
+    expect(parse_retry_after(past_http_date, now=base_now) == 0.0, "过去时间的 HTTP 日期应归 0")
+    for bad_header in (None, "", "   ", "-10", "abc", "12.5"):
+        expect(parse_retry_after(bad_header, now=base_now) is None,
+               "非法 Retry-After 应返回 None：%r" % (bad_header,))
+
+    expect(compute_backoff_seconds(1, now=base_now) == 900.0, "第 1 次 429 应退避 15m")
+    expect(compute_backoff_seconds(2, now=base_now) == 1800.0, "第 2 次 429 应退避 30m")
+    expect(compute_backoff_seconds(3, now=base_now) == 3600.0, "第 3 次 429 应退避 60m")
+    expect(compute_backoff_seconds(4, now=base_now) == 3600.0, "第 4 次 429 应封顶 60m")
+    expect(compute_backoff_seconds(1, retry_after="60", now=base_now) == 900.0,
+           "Retry-After 小于退避值时应取较大值 15m")
+    expect(compute_backoff_seconds(1, retry_after="2400", now=base_now) == 2400.0,
+           "Retry-After 大于退避值时应取较大值")
+    expect(compute_backoff_seconds(1, retry_after="7200", now=base_now) == 3600.0,
+           "Retry-After 超过 60m 时应封顶 60m")
+    too_far_date = email.utils.formatdate(base_now + 9000, usegmt=True)
+    expect(compute_backoff_seconds(1, retry_after=too_far_date, now=base_now) == 3600.0,
+           "HTTP 日期 Retry-After 超过 60m 时应封顶 60m")
+
+    # 429 冷却期跳过、手动绕过、递增与成功后重置
+    ds_state = {}
+    ds_cached = {"ts": 100.0, "credId": cid_a, "total": "12.0", "currency": "CNY", "error": None}
+    ds_calls = {"n": 0}
+
+    def ds_429(retry_after=None):
+        def _run():
+            ds_calls["n"] += 1
+            raise HttpStatusError(429, retry_after=retry_after)
+        return _run
+
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_429("1200"), ds_cached, False, ds_state,
+        current_cid=cid_a, manual=False, now=base_now)
+    backoff = _read_backoff(ds_state, "deepseek")
+    expect(ds_calls["n"] == 1 and stale and not drop and data == ds_cached and err == "HTTP 429",
+           "首次 429 应降级展示缓存")
+    expect(backoff and backoff["count"] == 1 and backoff["until"] == base_now + 1200.0,
+           "应按 Retry-After 取较大值 1200s 冷却：%r" % (backoff,))
+
+    # 冷却期内后台刷新跳过远程请求
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_429(), ds_cached, False, ds_state,
+        current_cid=cid_a, manual=False, now=base_now + 600.0)
+    expect(ds_calls["n"] == 1 and stale and data == ds_cached and err == "HTTP 429",
+           "冷却期内后台刷新应跳过远程请求并继续降级缓存")
+
+    # 手动刷新可绕过一次；若仍 429 则继续递增退避（30m）
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_429(), ds_cached, False, ds_state,
+        current_cid=cid_a, manual=True, now=base_now + 660.0)
+    backoff = _read_backoff(ds_state, "deepseek")
+    expect(ds_calls["n"] == 2 and backoff["count"] == 2
+           and backoff["until"] == base_now + 660.0 + 1800.0,
+           "手动刷新绕过仍 429 时应递增到 30m：%r" % (backoff,))
+
+    # 冷却期满后再次 429：封顶 60m
+    t3 = base_now + 660.0 + 1800.0
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_429(), ds_cached, False, ds_state,
+        current_cid=cid_a, manual=False, now=t3)
+    backoff = _read_backoff(ds_state, "deepseek")
+    expect(ds_calls["n"] == 3 and backoff["count"] == 3
+           and backoff["until"] == t3 + 3600.0,
+           "第 3 次 429 应封顶 60m：%r" % (backoff,))
+
+    # 冷却期满后成功取数：重置退避计数
+    def ds_ok():
+        ds_calls["n"] += 1
+        return {"ts": t3 + 3600.0, "credId": cid_a, "total": "10.0", "currency": "CNY", "error": None}
+
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_ok, ds_cached, False, ds_state,
+        current_cid=cid_a, manual=False, now=t3 + 3600.0)
+    expect(ds_calls["n"] == 4 and err is None and not stale and data["total"] == "10.0",
+           "冷却期满后成功取数应返回新数据")
+    expect(_read_backoff(ds_state, "deepseek") is None and "guardrails" not in ds_state,
+           "成功后应重置退避计数")
+
+    # 重置后再次 429 从 15m 重新起算
+    data, err, stale, drop = resolve_guarded(
+        "deepseek", True, ds_429(), ds_cached, False, ds_state,
+        current_cid=cid_a, manual=False, now=t3 + 4000.0)
+    backoff = _read_backoff(ds_state, "deepseek")
+    expect(backoff["count"] == 1 and backoff["until"] == t3 + 4000.0 + 900.0,
+           "重置后再次 429 应从 15m 起算：%r" % (backoff,))
+
+    # 4. 损坏/缺字段 state 容错
+    bad_states = [
+        {},
+        {"guardrails": "broken"},
+        {"guardrails": {"claude": "broken"}},
+        {"guardrails": {"claude": {"circuit": {"status": 500, "credId": cid_a, "error": "x"}}}},
+        {"guardrails": {"claude": {"circuit": {"status": 401, "error": "x"}}}},
+        {"guardrails": {"claude": {"backoff": {"count": True, "until": 9999999999}}}},
+        {"guardrails": {"claude": {"backoff": {"count": 1, "until": "bad"}}}},
+        {"guardrails": {"claude": {"backoff": {"count": 0, "until": 9999999999}}}},
+    ]
+    for bad_state in bad_states:
+        expect(_read_circuit(bad_state, "claude") is None,
+               "损坏熔断记录应按无记录处理：%r" % (bad_state,))
+        expect(_read_backoff(bad_state, "claude") is None,
+               "损坏退避记录应按无记录处理：%r" % (bad_state,))
+
+    tmp = tempfile.mkdtemp()
+    old_state_path = STATE_PATH
+    old_config_path = CONFIG_PATH
+    try:
+        globals()["STATE_PATH"] = os.path.join(tmp, "state.json")
+        globals()["CONFIG_PATH"] = os.path.join(tmp, "config.json")
+        with open(STATE_PATH, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        expect(load_state() == {}, "顶层非对象的 state.json 应回退空字典")
+        with open(CONFIG_PATH, "w", encoding="utf-8") as handle:
+            json.dump({"display": {"cacheSeconds": {"fetch": 5}}}, handle)
+        expect(load_config()["display"]["cacheSeconds"]["fetch"] == 60,
+               "load_config 应将低于 60 秒的 fetch 缓存钳制到 60")
+    finally:
+        globals()["STATE_PATH"] = old_state_path
+        globals()["CONFIG_PATH"] = old_config_path
+        shutil.rmtree(tmp)
+
+
 def self_test():
     """不联网、不读 Keychain。覆盖未配置、关闭数据源，以及单源失败不影响其它列。"""
     global HOME
@@ -2869,6 +3406,7 @@ def self_test():
             os.environ["PATH"] = old_path
         shutil.rmtree(probe)
 
+    _expect_guardrails(expect)
     _expect_source_order(expect)
     _expect_empty_states(expect)
     _expect_menu_detail(expect)
@@ -2907,15 +3445,37 @@ def main():
             sys.exit(1)
         return
 
+    manual = "--manual" in argv
     cfg = load_config()
     state = load_state()
     now = time.time()
     ttl = cfg["display"]["cacheSeconds"]
+    cred_ids = {}
+
+    def cached_entry(key):
+        value = state.get(key)
+        return value if isinstance(value, dict) else None
+
+    def provider_cred_id(key):
+        if key in cred_ids:
+            return cred_ids[key]
+        if key == "cursor":
+            cid = current_cred_id(read_cursor_token)
+        elif key == "claude":
+            cid = current_cred_id(
+                lambda: read_claude_key(claude_service_name(cfg)))
+        elif key == "deepseek":
+            service = cfg["deepseek"]["keychainService"]
+            cid = current_cred_id(lambda: read_deepseek_key(service))
+        else:
+            cid = None
+        cred_ids[key] = cid
+        return cid
 
     # 每个 provider 独立判定新鲜度：fetch 档（网络，含 agy 的 /usage）TTL 长，
     # local 档（ChatGPT 扫本地文件）TTL 短。App 每 60s 调用一次时 fetch 档命中缓存不发请求。
     def is_fresh(key, local=False):
-        cached = state.get(key) or {}
+        cached = cached_entry(key) or {}
         # 带 error 的条目一律不算新鲜：它不是"成功的取数结果"，缓存它会让
         # 「刚配置好凭证」也要等一个 TTL 才生效（实测卡了 5 分钟）。
         if cached.get("error"):
@@ -2925,14 +3485,7 @@ def main():
         # 同一份凭证被服务端 401 拒绝，要等这次缓存过期后的下一次请求才能发现。
         # agy 的登录留在官方 CLI 里，这里没有凭证可比。
         if not local and key != "agy":
-            if key == "cursor":
-                current = current_cred_id(read_cursor_token)
-            elif key == "claude":
-                current = current_cred_id(
-                    lambda: read_claude_key(claude_service_name(cfg)))
-            else:
-                service = cfg["deepseek"]["keychainService"]
-                current = current_cred_id(lambda: read_deepseek_key(service))
+            current = provider_cred_id(key)
             if not current or cached.get("credId") != current:
                 return False
             # 旧缓存没有 Grok Bot 字段时重取一次，否则要等整个 TTL。
@@ -2945,29 +3498,40 @@ def main():
         menu, detail = source_places(cfg, key, default)
         return menu or detail
 
-    cursor, cursor_err, cursor_stale, drop_cursor = resolve(
-        active("cursor"), fetch_cursor, state.get("cursor"),
-        is_fresh("cursor"))
-    deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve(
-        active("deepseek"),
+    cursor_on = active("cursor")
+    cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
+        "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
+        is_fresh("cursor") if cursor_on else False,
+        state, current_cid=provider_cred_id("cursor") if cursor_on else None,
+        manual=manual, now=now)
+    deepseek_on = active("deepseek")
+    deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve_guarded(
+        "deepseek", deepseek_on,
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
-        state.get("deepseek"), is_fresh("deepseek"))
-    claude, claude_err, claude_stale, drop_claude = resolve(
-        active("claude"),
+        cached_entry("deepseek"),
+        is_fresh("deepseek") if deepseek_on else False,
+        state, current_cid=provider_cred_id("deepseek") if deepseek_on else None,
+        manual=manual, now=now)
+    claude_on = active("claude")
+    claude, claude_err, claude_stale, drop_claude = resolve_guarded(
+        "claude", claude_on,
         lambda: fetch_claude(claude_service_name(cfg)),
-        state.get("claude"), is_fresh("claude"))
+        cached_entry("claude"),
+        is_fresh("claude") if claude_on else False,
+        state, current_cid=provider_cred_id("claude") if claude_on else None,
+        manual=manual, now=now)
     codex, codex_err, codex_stale, drop_codex = resolve(
-        active("codex"), fetch_codex, state.get("codex"),
+        active("codex"), fetch_codex, cached_entry("codex"),
         is_fresh("codex", local=True))
     # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
     agy_on = active("agy", default=False)
-    agy_failed = state.get("agyFailed") or {}
+    agy_failed = cached_entry("agyFailed") or {}
     if agy_on and now - float(agy_failed.get("ts") or 0) < ttl["fetch"]:
-        agy = state.get("agy")
-        agy_err, agy_stale, drop_agy = agy_failed["error"], agy is not None, False
+        agy = cached_entry("agy")
+        agy_err, agy_stale, drop_agy = agy_failed.get("error") or "读取失败", agy is not None, False
     else:
         agy, agy_err, agy_stale, drop_agy = resolve(
-            agy_on, fetch_agy, state.get("agy"),
+            agy_on, fetch_agy, cached_entry("agy"),
             is_fresh("agy"))
         # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
         if agy_err and agy_err != "未安装":

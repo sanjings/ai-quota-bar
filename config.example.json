@@ -33,7 +33,8 @@
       "local": 20
     },
     "showBars": true,
-    "barWidth": 8
+    "barWidth": 8,
+    "sourceOrder": ["codex", "claude", "agy", "cursor", "deepseek"]
   },
   "thresholds": {
     "warn": 50.0,

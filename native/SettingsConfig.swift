@@ -130,6 +130,8 @@ enum ConfigStore {
         var autoUpdate: Bool
         /// 关掉后不发系统通知。阈值仍用 thresholds 和 lowBalanceThreshold。
         var notificationsEnabled: Bool
+        /// 设置「数据源」列表的顺序。拖动只改窗口里的草稿，保存时才写入。
+        var sourceOrder: [SettingsFormLayout.SourceID]
 
         static func read(from root: NSDictionary) -> Form {
             let cursor = root["cursor"] as? NSDictionary
@@ -168,7 +170,9 @@ enum ConfigStore {
                 warn: readNumber(thresholds?["warn"], default: 50),
                 danger: readNumber(thresholds?["danger"], default: 80),
                 autoUpdate: readBool(update?["auto"], default: false),
-                notificationsEnabled: readBool(notifications?["enabled"], default: true))
+                notificationsEnabled: readBool(notifications?["enabled"], default: true),
+                sourceOrder: SettingsFormLayout.normalizeSourceOrder(
+                    (display?["sourceOrder"] as? [Any])?.compactMap { $0 as? String }))
         }
 
         func write(into root: NSMutableDictionary) {
@@ -198,6 +202,8 @@ enum ConfigStore {
             update["auto"] = autoUpdate
             let notifications = ConfigStore.child("notifications", in: root)
             notifications["enabled"] = notificationsEnabled
+            display["sourceOrder"] = SettingsFormLayout.normalizeSourceOrder(
+                sourceOrder.map(\.rawValue)).map(\.rawValue)
         }
     }
 

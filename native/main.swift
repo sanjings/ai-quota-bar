@@ -608,10 +608,11 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         }
         usage.submenu = pages
         usage.isEnabled = true
-        // 两行都自带图标，左边才对齐。系统齿轮只认标题恰好是「设置…」。
+        // 两行都自带图标，左边才对齐。系统齿轮只认标题恰好是「设置…」；
+        // 改标题时仍显式挂 gearshape，避免丢图标后与「用量面板」错位。
         usage.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "用量面板")
         menu.addItem(usage)
-        let item = NSMenuItem(title: "设置 Settings", action: #selector(openSettings), keyEquivalent: "")
+        let item = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: "")
         item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
         item.target = self
         item.isEnabled = true

@@ -606,7 +606,6 @@ private final class SourceSettingsRow: NSStackView {
 private final class SourceDragHandleView: NSImageView, NSDraggingSource {
     let source: SettingsFormLayout.SourceID
     weak var row: SourceSettingsRow?
-    weak var list: SourceOrderListView?
 
     init(source: SettingsFormLayout.SourceID) {
         self.source = source
@@ -683,9 +682,6 @@ private final class SourceOrderListView: NSStackView {
     func addSourceRow(_ row: SourceSettingsRow) {
         rows.append(row)
         addArrangedSubview(row)
-        if let handle = row.arrangedSubviews.first as? SourceDragHandleView {
-            handle.list = self
-        }
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -709,9 +705,9 @@ private final class SourceOrderListView: NSStackView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         defer { hideInsertion() }
         guard canAccept(sender),
-              let id = sender.draggingPasteboard.string(forType: sourceOrderPasteboardType),
-              let insertion = insertionIndex ?? insertionIndex(for: sender)
+              let id = sender.draggingPasteboard.string(forType: sourceOrderPasteboardType)
         else { return false }
+        let insertion = insertionIndex ?? insertionIndex(for: sender)
         move(id: id, to: insertion)
         return true
     }

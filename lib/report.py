@@ -1600,7 +1600,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         menu.append(separator())
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
-        menu.append(section_title("ChatGPT Plus"))
+        menu.append(section_title("ChatGPT"))
         for label, pct, resets_at in (
                 ("5小时额度", primary_pct, codex.get("primaryResetsAt", 0)),
                 ("周额度", secondary_pct, codex.get("secondaryResetsAt", 0))):
@@ -1615,7 +1615,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     elif codex_detail and codex_err:
         menu.append(separator())
         # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
-        menu.extend(empty_rows("ChatGPT Plus 不可用", codex_err))
+        menu.extend(empty_rows("ChatGPT 不可用", codex_err))
 
     menu = detail_blocks["claude"]
     if claude_detail:
@@ -1964,7 +1964,7 @@ def _expect_menu_detail(expect):
                 return segment
         return None
 
-    title = rows("ChatGPT Plus")[0]
+    title = rows("ChatGPT")[0]
     title_seg = title["segments"][0]
     expect(title_seg["tone"] == "title" and title_seg["emphasis"] == "semibold",
            "区块标题应是半粗的标题色")
@@ -2066,14 +2066,14 @@ def _expect_menu_detail(expect):
         None, "未找到会话", False, None, "未配置密钥", False, None, "未安装", False)
     missing_blob = _menu_blob(missing)
     for phrase in ("配置 Cursor token", "配置 DeepSeek 密钥", "配置 Claude 密钥",
-                   "手动刷新", "ChatGPT Plus 不可用", " · 未找到会话"):
+                   "手动刷新", "ChatGPT 不可用", " · 未找到会话"):
         expect(phrase in missing_blob, "失败态缺少 %s" % phrase)
-    expect("ChatGPT Plus 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
+    expect("ChatGPT 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
     expect(all("progress" not in entry for entry in missing["menu"] if clickable(entry)),
            "失败态的配置和刷新仍不应挂进度")
     failed = next(entry for entry in missing["menu"]
-                  if "ChatGPT Plus 不可用" in _menu_text(entry))
-    expect(_empty_title_ok(failed, "ChatGPT Plus 不可用", "未找到会话"),
+                  if "ChatGPT 不可用" in _menu_text(entry))
+    expect(_empty_title_ok(failed, "ChatGPT 不可用", "未找到会话"),
            "ChatGPT 读取失败应与其它空态同一行标题：%r" % (failed,))
 
 
@@ -2316,7 +2316,7 @@ def _expect_empty_states(expect):
             None, raw, False, claude, None, False, agy, None, False)
         codex_rows = section(codex_fail, 0)
         expect(len(codex_rows) == 1, "ChatGPT 读取失败只有标题行，没有假按钮：%r" % (codex_rows,))
-        expect(_empty_title_ok(codex_rows[0], "ChatGPT Plus 不可用", shown),
+        expect(_empty_title_ok(codex_rows[0], "ChatGPT 不可用", shown),
                "ChatGPT 读取失败的标题不对：%s -> %r" % (raw, codex_rows[0]))
         expect(not any(entry.get("action") or entry.get("href")
                        for entry in codex_rows),
@@ -2610,7 +2610,7 @@ def self_test():
     blob = _menu_blob(unconfigured)
     expect("Claude 不可用" in blob and "未配置密钥" in blob and "configure-claude-key" in blob,
            "未配置提示或入口不对：%s" % blob)
-    expect("ChatGPT Plus" in blob and "余额" in blob, "未配置 Claude 时其它区块应还在")
+    expect("ChatGPT" in blob and "余额" in blob, "未配置 Claude 时其它区块应还在")
     expect("用量面板" not in blob and "settings/usage" not in blob,
            "用量页不在数据源区块里：%s" % blob)
 
@@ -2629,7 +2629,7 @@ def self_test():
                    for entry in hidden["menu"]
                    for segment in (entry.get("segments") or [])),
            "关掉之后不能再出现 Claude 标题")
-    expect("ChatGPT Plus" in hidden_blob and "settings/usage" not in hidden_blob,
+    expect("ChatGPT" in hidden_blob and "settings/usage" not in hidden_blob,
            "关掉 Claude 只拿掉它自己的区块：%s" % hidden_blob)
     detail_only = deep_merge(cfg, {"claude": {"menu": False, "detail": True}})
     detail_payload = build_payload(
@@ -2673,7 +2673,7 @@ def self_test():
                for column in codex_down["columns"]),
            "只开菜单栏且读取失败时 ChatGPT 仍占位：%r" % (
                [(column["label"], column["value"]) for column in codex_down["columns"]],))
-    expect("ChatGPT Plus" not in _menu_blob(codex_down),
+    expect("ChatGPT" not in _menu_blob(codex_down),
            "详情关掉后，读取失败也不出现 ChatGPT 区块")
     expect(any(column["label"] == "DeepSeek" for column in shown["columns"]),
            "DeepSeek 不应被 Cursor 或 Claude 的状态影响")

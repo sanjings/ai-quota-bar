@@ -20,6 +20,9 @@ enum ConfigStoreError: LocalizedError {
 }
 
 enum ConfigStore {
+    static let defaultCacheFetchSeconds = 300
+    static let minimumCacheFetchSeconds = 60
+
     /// 与 quota.1m.sh 里 `cd -P` 之后的目录一致，软链也落到同一份 config.json。
     static func configPath(besideScript scriptPath: String) -> String? {
         guard scriptPath.contains("/") else { return nil }
@@ -102,6 +105,20 @@ enum ConfigStore {
         return String(value)
     }
 
+    static func clampCacheFetch(_ number: NSNumber) -> (value: NSNumber, clamped: Bool) {
+        if isBool(number) {
+            return (NSNumber(value: defaultCacheFetchSeconds), false)
+        }
+        let value = number.doubleValue
+        guard value.isFinite else {
+            return (NSNumber(value: defaultCacheFetchSeconds), false)
+        }
+        if value < Double(minimumCacheFetchSeconds) {
+            return (NSNumber(value: minimumCacheFetchSeconds), true)
+        }
+        return (number, false)
+    }
+
     private static func isBool(_ number: NSNumber) -> Bool {
         CFGetTypeID(number) == CFBooleanGetTypeID()
     }
@@ -123,6 +140,8 @@ enum ConfigStore {
         var showBars: Bool
         var barWidth: NSNumber
         var cacheFetch: NSNumber
+        /// 读取 config.json 时原值小于下限并被钳制。打开设置窗据此提示，不静默。
+        var cacheFetchClamped: Bool = false
         var cacheLocal: NSNumber
         var warn: NSNumber
         var danger: NSNumber
@@ -149,6 +168,8 @@ enum ConfigStore {
             let deepseekPlaces = readPlaces(deepseek, defaultOn: true)
             let claudePlaces = readPlaces(claude, defaultOn: true)
             let agyPlaces = readPlaces(agy, defaultOn: false)
+            let rawFetch = readNumber(cache?["fetch"], default: ConfigStore.defaultCacheFetchSeconds)
+            let clampedFetch = ConfigStore.clampCacheFetch(rawFetch)
             return Form(
                 cursorMenu: cursorPlaces.0,
                 cursorDetail: cursorPlaces.1,
@@ -165,7 +186,8 @@ enum ConfigStore {
                 lowBalanceThreshold: readNumber(deepseek?["lowBalanceThreshold"], default: 20),
                 showBars: readBool(display?["showBars"], default: true),
                 barWidth: readNumber(display?["barWidth"], default: 8),
-                cacheFetch: readNumber(cache?["fetch"], default: 300),
+                cacheFetch: clampedFetch.value,
+                cacheFetchClamped: clampedFetch.clamped,
                 cacheLocal: readNumber(cache?["local"], default: 20),
                 warn: readNumber(thresholds?["warn"], default: 50),
                 danger: readNumber(thresholds?["danger"], default: 80),
@@ -193,7 +215,7 @@ enum ConfigStore {
             display["showBars"] = showBars
             display["barWidth"] = barWidth
             let cache = ConfigStore.child("cacheSeconds", in: display)
-            cache["fetch"] = cacheFetch
+            cache["fetch"] = ConfigStore.clampCacheFetch(cacheFetch).value
             cache["local"] = cacheLocal
             let thresholds = ConfigStore.child("thresholds", in: root)
             thresholds["warn"] = warn

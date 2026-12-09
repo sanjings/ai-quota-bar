@@ -142,21 +142,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// 「应用」停在窗口里。「保存并关闭」只在写入成功后关闭。
+    /// 若网络缓存低于下限被钳制，关闭前弹窗说明，避免静默生效。
     private func finish(after action: SettingsFormLayout.SaveAction) {
-        let succeeded = writeConfig()
-        if SettingsFormLayout.shouldCloseWindow(after: action, succeeded: succeeded) {
-            window?.close()
+        let outcome = writeConfig()
+        guard SettingsFormLayout.shouldCloseWindow(after: action, succeeded: outcome.succeeded) else {
+            return
         }
+        if outcome.fetchClamped, let window {
+            let alert = NSAlert()
+            alert.messageText = "已按最低值保存"
+            alert.informativeText = "「\(SettingsFormLayout.fieldLabel(for: .cacheFetch))」不能低于 \(ConfigStore.minimumCacheFetchSeconds) 秒，已调整为 \(ConfigStore.minimumCacheFetchSeconds) 秒并保存。"
+            alert.addButton(withTitle: "好")
+            alert.beginSheetModal(for: window) { [weak self] _ in
+                self?.window?.close()
+            }
+            return
+        }
+        window?.close()
     }
 
     /// 校验通过才写入。失败时弹窗说明原因，调用方不要关窗口。
-    private func writeConfig() -> Bool {
-        guard let controls else { return false }
+    private func writeConfig() -> (succeeded: Bool, fetchClamped: Bool) {
+        guard let controls else { return (false, false) }
         let service = controls.service.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let claudeService = controls.claudeService.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !service.isEmpty, !claudeService.isEmpty else {
             showAlert("钥匙串服务名不能为空。")
-            return false
+            return (false, false)
         }
         guard
             let low = requireNumber(controls.lowBalance, name: SettingsFormLayout.fieldLabel(for: .lowBalance)),
@@ -165,8 +177,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let danger = requireNumber(controls.danger, name: SettingsFormLayout.fieldLabel(for: .danger)),
             let fetch = requireNumber(controls.cacheFetch, name: SettingsFormLayout.fieldLabel(for: .cacheFetch)),
             let local = requireNumber(controls.cacheLocal, name: SettingsFormLayout.fieldLabel(for: .cacheLocal))
-        else { return false }
+        else { return (false, false) }
 
+        let (clampedFetch, fetchClamped) = ConfigStore.clampCacheFetch(fetch)
         let form = ConfigStore.Form(
             cursorMenu: controls.cursorMenu.state == .on,
             cursorDetail: controls.cursorDetail.state == .on,
@@ -183,7 +196,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             lowBalanceThreshold: low,
             showBars: controls.showBars.state == .on,
             barWidth: width,
-            cacheFetch: fetch,
+            cacheFetch: clampedFetch,
             cacheLocal: local,
             warn: warn,
             danger: danger,
@@ -196,11 +209,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             try ConfigStore.save(root, to: configPath)
         } catch {
             showAlert(error.localizedDescription)
-            return false
+            return (false, false)
         }
-        controls.status.stringValue = "已保存，下一轮刷新生效。"
+        if fetchClamped {
+            controls.cacheFetch.stringValue = ConfigStore.formatNumber(clampedFetch)
+            controls.status.stringValue = "已保存（网络缓存已钳制为 \(ConfigStore.minimumCacheFetchSeconds) 秒）"
+        } else {
+            controls.status.stringValue = "已保存，下一轮刷新生效。"
+        }
         onSaved()
-        return true
+        return (true, fetchClamped)
     }
 
     @objc private func checkClicked() {
@@ -471,6 +489,8 @@ private final class SettingsControls {
         warn = editor(ConfigStore.formatNumber(form.warn))
         danger = editor(ConfigStore.formatNumber(form.danger))
         cacheFetch = editor(ConfigStore.formatNumber(form.cacheFetch))
+        cacheFetch.placeholderString = "最低 \(ConfigStore.minimumCacheFetchSeconds) 秒"
+        cacheFetch.toolTip = "最低 \(ConfigStore.minimumCacheFetchSeconds) 秒，默认 \(ConfigStore.defaultCacheFetchSeconds) 秒"
         cacheLocal = editor(ConfigStore.formatNumber(form.cacheLocal))
         autoUpdate = checkbox("允许立即安装新版本", on: form.autoUpdate)
         notifications = checkbox("超过阈值时发出系统通知", on: form.notificationsEnabled)
@@ -482,7 +502,9 @@ private final class SettingsControls {
         saveCloseButton = NSButton(title: SettingsFormLayout.saveAndCloseTitle, target: target, action: saveCloseAction)
         saveCloseButton.bezelStyle = .rounded
         saveCloseButton.keyEquivalent = "\r"
-        status = NSTextField(labelWithString: "")
+        status = NSTextField(labelWithString: form.cacheFetchClamped
+            ? "网络缓存已按最低 \(ConfigStore.minimumCacheFetchSeconds) 秒读取"
+            : "")
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
     }

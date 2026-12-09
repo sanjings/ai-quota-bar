@@ -369,11 +369,19 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     // MARK: 数据刷新
 
     @objc func refresh() {
+        refresh(manual: false)
+    }
+
+    @objc private func manualRefresh() {
+        refresh(manual: true)
+    }
+
+    private func refresh(manual: Bool) {
         guard !isFetching else { return }
         isFetching = true
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result = Self.runScript()
+            let result = Self.runScript(manual: manual)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isFetching = false
@@ -387,10 +395,10 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private static func runScript() -> Payload? {
+    private static func runScript(manual: Bool = false) -> Payload? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: scriptPath)
-        process.arguments = ["--json"]
+        process.arguments = manual ? ["--json", "--manual"] : ["--json"]
         process.standardInput = FileHandle.nullDevice
 
         let out = Pipe()
@@ -781,7 +789,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                 item.representedObject = url
             } else if entry.refresh == true {
                 item.target = target
-                item.action = #selector(refresh)
+                item.action = #selector(manualRefresh)
             } else if let action = entry.action {
                 item.target = target
                 switch action {
@@ -968,7 +976,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                 return
             }
             showMessage("配置成功", result.summary ?? "已保存。")
-            refresh()
+            refresh(manual: true)
         }
     }
 

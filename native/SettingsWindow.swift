@@ -15,6 +15,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var formScroll: NSScrollView?
     private var advancedContainer: NSStackView?
     private var advancedDisclosure: NSButton?
+    private var sourceOrderList: SourceOrderListView?
     private var didScrollToStart = false
     private static var shared: SettingsWindowController?
 
@@ -95,9 +96,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 checkAction: #selector(checkClicked))
             self.controls = controls
             for section in SettingsFormLayout.sections where !section.advanced {
-                addSection(stack, title: section.title, rows: section.rows.map {
-                    view(for: $0, controls: controls, configPath: configPath)
-                })
+                if section.title == "数据源" {
+                    let list = SourceOrderListView()
+                    for source in form.sourceOrder {
+                        list.addSourceRow(sourceRow(
+                            source,
+                            menu: controls.menuButton(source),
+                            detail: controls.detailButton(source)))
+                    }
+                    sourceOrderList = list
+                    addSection(stack, title: section.title, rows: [list])
+                } else {
+                    addSection(stack, title: section.title, rows: section.rows.map {
+                        view(for: $0, controls: controls, configPath: configPath)
+                    })
+                }
             }
             if let advanced = SettingsFormLayout.sections.first(where: \.advanced) {
                 addAdvanced(stack, section: advanced, controls: controls)
@@ -175,7 +188,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             warn: warn,
             danger: danger,
             autoUpdate: controls.autoUpdate.state == .on,
-            notificationsEnabled: controls.notifications.state == .on)
+            notificationsEnabled: controls.notifications.state == .on,
+            sourceOrder: sourceOrderList?.currentOrder ?? SettingsFormLayout.defaultSourceOrder)
         do {
             let root = try ConfigStore.load(from: configPath)
             form.write(into: root)
@@ -282,7 +296,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     ) -> NSView {
         switch row {
         case .source(let source):
-            return sourceRow(source.title, menu: controls.menuButton(source), detail: controls.detailButton(source))
+            return sourceRow(source, menu: controls.menuButton(source), detail: controls.detailButton(source))
         case .notifications:
             return controls.notifications
         case .notificationHelp:
@@ -509,15 +523,21 @@ private func editor(_ value: String) -> NSTextField {
     return field
 }
 
-private func sourceRow(_ title: String, menu: NSButton, detail: NSButton) -> NSStackView {
-    let label = NSTextField(labelWithString: title)
+private func sourceRow(
+    _ source: SettingsFormLayout.SourceID,
+    menu: NSButton,
+    detail: NSButton
+) -> SourceSettingsRow {
+    let handle = SourceDragHandleView(source: source)
+    let label = NSTextField(labelWithString: source.title)
     label.font = .systemFont(ofSize: 13)
     label.translatesAutoresizingMaskIntoConstraints = false
     label.widthAnchor.constraint(equalToConstant: 110).isActive = true
-    let row = NSStackView(views: [label, menu, detail])
+    let row = SourceSettingsRow(source: source, views: [handle, label, menu, detail])
     row.orientation = .horizontal
     row.alignment = .centerY
-    row.spacing = 16
+    row.spacing = 8
+    handle.row = row
     return row
 }
 
@@ -561,4 +581,198 @@ private func wrappingLabel(_ text: String, size: CGFloat, color: NSColor) -> NST
     label.textColor = color
     label.preferredMaxLayoutWidth = 400
     return label
+}
+
+
+private let sourceOrderPasteboardType = NSPasteboard.PasteboardType("com.sanjings.ai-quota-bar.source-order-row")
+
+/// 设置「数据源」的一行。只有左侧手柄能开始拖动。
+private final class SourceSettingsRow: NSStackView {
+    let source: SettingsFormLayout.SourceID
+
+    init(source: SettingsFormLayout.SourceID, views: [NSView]) {
+        self.source = source
+        super.init(frame: .zero)
+        for view in views {
+            addArrangedSubview(view)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// 行左侧的拖动手柄。整行和右侧勾选都不是拖动源。
+private final class SourceDragHandleView: NSImageView, NSDraggingSource {
+    let source: SettingsFormLayout.SourceID
+    weak var row: SourceSettingsRow?
+
+    init(source: SettingsFormLayout.SourceID) {
+        self.source = source
+        super.init(frame: .zero)
+        image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "拖动以调整顺序")
+        contentTintColor = .tertiaryLabelColor
+        imageScaling = .scaleProportionallyDown
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 16).isActive = true
+        heightAnchor.constraint(equalToConstant: 16).isActive = true
+        setAccessibilityLabel("拖动以调整顺序")
+        toolTip = "拖动以调整顺序"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let row else { return }
+        let item = NSPasteboardItem()
+        item.setString(source.rawValue, forType: sourceOrderPasteboardType)
+        let draggingItem = NSDraggingItem(pasteboardWriter: item)
+        let frame = convert(row.bounds, from: row)
+        draggingItem.setDraggingFrame(frame, contents: snapshot(of: row))
+        beginDraggingSession(with: [draggingItem], event: event, source: self)
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    private func snapshot(of view: NSView) -> NSImage? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+}
+
+/// 数据源列表。拖动过程只改这里的行顺序，不写 config.json。
+private final class SourceOrderListView: NSStackView {
+    private var rows: [SourceSettingsRow] = []
+    private let insertionLine = NSView()
+    private var insertionIndex: Int?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 8
+        registerForDraggedTypes([sourceOrderPasteboardType])
+        insertionLine.wantsLayer = true
+        insertionLine.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        insertionLine.isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    var currentOrder: [SettingsFormLayout.SourceID] {
+        rows.map(\.source)
+    }
+
+    func addSourceRow(_ row: SourceSettingsRow) {
+        rows.append(row)
+        addArrangedSubview(row)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateInsertion(sender)
+        return canAccept(sender) ? .move : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateInsertion(sender)
+        return canAccept(sender) ? .move : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        hideInsertion()
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        canAccept(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { hideInsertion() }
+        guard canAccept(sender),
+              let id = sender.draggingPasteboard.string(forType: sourceOrderPasteboardType)
+        else { return false }
+        let insertion = insertionIndex ?? insertionIndex(for: sender)
+        move(id: id, to: insertion)
+        return true
+    }
+
+    private func canAccept(_ sender: NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.availableType(from: [sourceOrderPasteboardType]) != nil
+    }
+
+    private func updateInsertion(_ sender: NSDraggingInfo) {
+        guard canAccept(sender) else {
+            hideInsertion()
+            return
+        }
+        let index = insertionIndex(for: sender)
+        insertionIndex = index
+        showInsertion(at: index)
+    }
+
+    private func insertionIndex(for sender: NSDraggingInfo) -> Int {
+        let point = convert(sender.draggingLocation, from: nil)
+        for (index, row) in rows.enumerated() {
+            if point.y < row.frame.midY {
+                return index
+            }
+        }
+        return rows.count
+    }
+
+    private func showInsertion(at index: Int) {
+        if insertionLine.superview !== self {
+            addSubview(insertionLine)
+        }
+        let y: CGFloat
+        if rows.isEmpty {
+            y = 0
+        } else if index <= 0 {
+            y = rows[0].frame.minY
+        } else if index >= rows.count {
+            y = rows[rows.count - 1].frame.maxY
+        } else {
+            y = (rows[index - 1].frame.maxY + rows[index].frame.minY) / 2
+        }
+        insertionLine.frame = NSRect(x: 0, y: y - 1, width: bounds.width, height: 2)
+        insertionLine.isHidden = false
+    }
+
+    private func hideInsertion() {
+        insertionIndex = nil
+        insertionLine.isHidden = true
+    }
+
+    private func move(id: String, to insertion: Int) {
+        guard let from = rows.firstIndex(where: { $0.source.rawValue == id }) else { return }
+        let row = rows.remove(at: from)
+        var dest = insertion
+        if from < dest {
+            dest -= 1
+        }
+        dest = min(max(dest, 0), rows.count)
+        rows.insert(row, at: dest)
+        for view in arrangedSubviews {
+            removeArrangedSubview(view)
+        }
+        for item in rows {
+            addArrangedSubview(item)
+        }
+    }
 }

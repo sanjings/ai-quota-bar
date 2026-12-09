@@ -23,7 +23,7 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 下拉菜单里，有计费周期数据时，Grok Bot 排在 Cursor 月度「重置倒计时」之后；周期字段缺失时，紧接在 Others Models 后面。先是一行 `Grok Bot` 和百分比（进度条跟双池用同一个开关）。接口给了重置时间时，下一行是 `重置时间  mm/dd HH:MM · 倒计时`。
 
-账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题仍是「ChatGPT Plus」。
+账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题是「ChatGPT」。
 
 点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
@@ -166,6 +166,7 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 | `display.cacheSeconds.local` | `20` | 本地类数据源（ChatGPT）的缓存秒数 |
 | `display.showBars` | `true` | 下拉菜单中是否显示进度条 |
 | `display.barWidth` | `8` | 进度条格数 |
+| `display.sourceOrder` | `["codex", "claude", "agy", "cursor", "deepseek"]` | 数据源顺序：ChatGPT、Claude、Antigravity、Cursor、DeepSeek。设置里拖动手柄调整，点「应用」或「保存并关闭」后写入。菜单栏多列、下拉详情和「用量面板」子菜单都按这个顺序；用量面板没有 Antigravity。Grok Bot 仍在 Cursor 块内。缺省或非法项按这个默认顺序补全 |
 | `thresholds.warn` | `50.0` | 用量达到该百分比转为琥珀色，并作为额度通知的预警线 |
 | `thresholds.danger` | `80.0` | 用量达到该百分比转为红色，并作为额度通知的危险线 |
 | `notifications.enabled` | `true` | 为 true 时，ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额达到上面的阈值（或官方标记为已无法请求）时，各发一条本机系统通知。同一阈值在同一重置周期只发一次；掉下去又在 30 分钟内回来不重复发。把阈值调低后，下一轮刷新按新阈值再判断。`false` 则不发。通知失败不影响菜单栏取数。Claude 不另设开关或阈值 |
@@ -329,7 +330,7 @@ open "$PROJ/native/AI Quota Bar.app"
 保存前会先验证，通过后用 `security add-generic-password -U` 覆盖原来那条（服务名 `cursor-access-token`）。
 额度数字还在时，点「Token 有效至 … · 更换 token」这一整行。接口已经 401 时，点「配置 Cursor token」。
 
-**显示 `ChatGPT Plus 不可用 · …`**
+**显示 `ChatGPT 不可用 · …`**
 
 原因接在标题后面。常见原因：未安装 Codex CLI / 本机会话中无额度数据。需在 Codex CLI 用
 ChatGPT 订阅账号登录并直连官方（走本地代理/路由时额度字段不下发），

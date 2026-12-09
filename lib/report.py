@@ -825,6 +825,57 @@ def fetch_claude(service):
     return parsed
 
 
+# 菜单栏、下拉详情、用量面板共用的数据源顺序。
+# 从未保存过顺序时，就是现在菜单栏的顺序。Grok Bot 在 Cursor 块里，不单独排。
+SOURCE_ORDER_DEFAULT = ("codex", "claude", "agy", "cursor", "deepseek")
+
+
+def normalize_source_order(raw):
+    """只保留已知数据源，去重，缺的按默认顺序补在后面。"""
+    ordered = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item in SOURCE_ORDER_DEFAULT and item not in ordered:
+                ordered.append(item)
+    for item in SOURCE_ORDER_DEFAULT:
+        if item not in ordered:
+            ordered.append(item)
+    return ordered
+
+
+def source_order(cfg):
+    display = cfg.get("display") if isinstance(cfg, dict) else None
+    raw = display.get("sourceOrder") if isinstance(display, dict) else None
+    return normalize_source_order(raw)
+
+
+def usage_panel_order(cfg):
+    """用量面板子菜单没有 Antigravity，其余跟同一顺序。"""
+    return [item for item in source_order(cfg) if item != "agy"]
+
+
+def _column_source_id(column):
+    label = column.get("label") or ""
+    if label == "ChatGPT":
+        return "codex"
+    if label == "Claude":
+        return "claude"
+    if label == "Antigravity":
+        return "agy"
+    if label == "Cursor" or label.startswith("Cursor /"):
+        return "cursor"
+    if label == "DeepSeek":
+        return "deepseek"
+    return None
+
+
+def _reorder_columns(columns, order):
+    rank = {key: index for index, key in enumerate(order)}
+    indexed = list(enumerate(columns))
+    indexed.sort(key=lambda item: (rank.get(_column_source_id(item[1]), len(rank)), item[0]))
+    return [column for _, column in indexed]
+
+
 def source_places(cfg, key, default=True):
     """返回 (菜单栏, 详情)。旧配置只有 enabled 时，两处跟着它。"""
     section = cfg.get(key) if isinstance(cfg, dict) else None
@@ -1416,8 +1467,12 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "color": COLOR["danger"],
         })
 
+    order = source_order(cfg)
+    columns = _reorder_columns(columns, order)
+
     # ---------- 下拉菜单 ----------
-    menu = []
+    detail_blocks = {key: [] for key in SOURCE_ORDER_DEFAULT}
+    menu = detail_blocks["codex"]
 
     def item(title, color=None, mono=False, size=None, href=None, refresh=False,
              tabs=None, tabsRight=None, action=None, service=None,
@@ -1545,7 +1600,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         menu.append(separator())
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
-        menu.append(section_title("ChatGPT Plus"))
+        menu.append(section_title("ChatGPT"))
         for label, pct, resets_at in (
                 ("5小时额度", primary_pct, codex.get("primaryResetsAt", 0)),
                 ("周额度", secondary_pct, codex.get("secondaryResetsAt", 0))):
@@ -1560,8 +1615,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     elif codex_detail and codex_err:
         menu.append(separator())
         # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
-        menu.extend(empty_rows("ChatGPT Plus 不可用", codex_err))
+        menu.extend(empty_rows("ChatGPT 不可用", codex_err))
 
+    menu = detail_blocks["claude"]
     if claude_detail:
         claude_service = claude_service_name(cfg)
         claude_rows = []
@@ -1600,6 +1656,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "配置 Claude 密钥", action="configure-claude-key",
                     service=claude_service))
 
+    menu = detail_blocks["agy"]
     if agy_detail and agy and agy.get("buckets"):
         menu.append(separator())
         menu.append(section_title("Antigravity"))
@@ -1617,6 +1674,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         # 下一步只是安装或登录说明，保持文字，不做成点了没反应的菜单项。
         menu.extend(empty_rows("Antigravity 不可用", agy_err, AGY_SETUP_HINT))
 
+    menu = detail_blocks["cursor"]
     if cursor_detail and cursor:
         menu.append(separator())
         models_pct = cursor.get("modelsPct", 0.0)
@@ -1688,6 +1746,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "Cursor 不可用", cursor_err,
             "配置 Cursor token", action="configure-cursor-token"))
 
+    menu = detail_blocks["deepseek"]
     if deepseek_detail:
         menu.append(separator())
         # 两种"凭证不可用"合并展示：fetch 抛错（deepseek is None）与 fetch 返回
@@ -1727,6 +1786,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             menu.append(item("\t更换密钥", action="configure-deepseek-key",
                              service=cfg["deepseek"]["keychainService"], tabs=[LABEL_TAB]))
 
+    menu = []
+    for key in order:
+        menu.extend(detail_blocks[key])
     menu.append(separator())
     stale = bool(
         (cursor_menu or cursor_detail) and cursor_stale
@@ -1782,6 +1844,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         "stale": stale,
         "columns": columns,
         "menu": menu,
+        "sourceOrder": order,
         "notificationsEnabled": notify_on,
         "alerts": alert_list,
     }
@@ -1901,7 +1964,7 @@ def _expect_menu_detail(expect):
                 return segment
         return None
 
-    title = rows("ChatGPT Plus")[0]
+    title = rows("ChatGPT")[0]
     title_seg = title["segments"][0]
     expect(title_seg["tone"] == "title" and title_seg["emphasis"] == "semibold",
            "区块标题应是半粗的标题色")
@@ -2003,14 +2066,14 @@ def _expect_menu_detail(expect):
         None, "未找到会话", False, None, "未配置密钥", False, None, "未安装", False)
     missing_blob = _menu_blob(missing)
     for phrase in ("配置 Cursor token", "配置 DeepSeek 密钥", "配置 Claude 密钥",
-                   "手动刷新", "ChatGPT Plus 不可用", " · 未找到会话"):
+                   "手动刷新", "ChatGPT 不可用", " · 未找到会话"):
         expect(phrase in missing_blob, "失败态缺少 %s" % phrase)
-    expect("ChatGPT Plus 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
+    expect("ChatGPT 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
     expect(all("progress" not in entry for entry in missing["menu"] if clickable(entry)),
            "失败态的配置和刷新仍不应挂进度")
     failed = next(entry for entry in missing["menu"]
-                  if "ChatGPT Plus 不可用" in _menu_text(entry))
-    expect(_empty_title_ok(failed, "ChatGPT Plus 不可用", "未找到会话"),
+                  if "ChatGPT 不可用" in _menu_text(entry))
+    expect(_empty_title_ok(failed, "ChatGPT 不可用", "未找到会话"),
            "ChatGPT 读取失败应与其它空态同一行标题：%r" % (failed,))
 
 
@@ -2253,7 +2316,7 @@ def _expect_empty_states(expect):
             None, raw, False, claude, None, False, agy, None, False)
         codex_rows = section(codex_fail, 0)
         expect(len(codex_rows) == 1, "ChatGPT 读取失败只有标题行，没有假按钮：%r" % (codex_rows,))
-        expect(_empty_title_ok(codex_rows[0], "ChatGPT Plus 不可用", shown),
+        expect(_empty_title_ok(codex_rows[0], "ChatGPT 不可用", shown),
                "ChatGPT 读取失败的标题不对：%s -> %r" % (raw, codex_rows[0]))
         expect(not any(entry.get("action") or entry.get("href")
                        for entry in codex_rows),
@@ -2264,6 +2327,98 @@ def _expect_empty_states(expect):
            "正常区块标题本身不缩进")
     expect(all(row.get("kind") == "item" for row in (cursor_rows + agy_rows + codex_rows)),
            "空态不应再用缩进行")
+
+
+
+def _detail_source_sequence(menu):
+    """按分隔线切开下拉详情，识别每个数据源区块的先后。页脚不算。"""
+    blocks = []
+    current = []
+    for entry in menu:
+        if entry.get("kind") == "sep":
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        current.append(entry)
+    if current:
+        blocks.append(current)
+    sequence = []
+    for block in blocks:
+        blob = []
+        for entry in block:
+            if entry.get("title"):
+                blob.append(entry["title"])
+            for segment in entry.get("segments") or []:
+                blob.append(segment.get("text") or "")
+        text = " ".join(blob)
+        if "上次更新" in text or "手动刷新" in text or "数据为缓存值" in text:
+            continue
+        if "ChatGPT" in text:
+            sequence.append("codex")
+        elif "Antigravity" in text:
+            sequence.append("agy")
+        elif "DeepSeek" in text:
+            sequence.append("deepseek")
+        elif "Claude" in text:
+            sequence.append("claude")
+        elif "Cursor" in text or "Grok Bot" in text:
+            sequence.append("cursor")
+    return sequence
+
+
+def _expect_source_order(expect):
+    expect(normalize_source_order(None) == list(SOURCE_ORDER_DEFAULT),
+           "没有顺序时应是默认：ChatGPT、Claude、Antigravity、Cursor、DeepSeek")
+    expect(normalize_source_order(["deepseek", "deepseek", "nope", "codex"])
+           == ["deepseek", "codex", "claude", "agy", "cursor"],
+           "非法和重复 id 应丢掉，缺的补在后面")
+    expect(usage_panel_order({"display": {"sourceOrder": ["cursor", "agy", "codex"]}})
+           == ["cursor", "codex", "claude", "deepseek"],
+           "用量面板不应出现 Antigravity")
+
+    future = int(time.time()) + 3600
+    cfg = deep_merge(DEFAULT_CONFIG, {"agy": {"menu": True, "detail": True}})
+    codex = {"primaryPct": 4, "secondaryPct": 60, "ts": 100}
+    claude = {
+        "session": {"pct": 12, "resetsAt": future},
+        "week": {"pct": 34, "resetsAt": future},
+        "models": [], "extra": None, "error": None, "ts": 100,
+    }
+    cursor = {"modelsPct": 10, "otherPct": 20, "totalPct": 15, "ts": 100}
+    deepseek = {
+        "total": "30", "currency": "CNY", "available": True,
+        "granted": "1", "toppedUp": "29", "error": None, "ts": 100,
+    }
+    agy = {"ts": 100, "buckets": [
+        {"id": "gemini-5h", "label": "Gemini 5h", "usedPct": 0, "resetsAt": future},
+        {"id": "gemini-weekly", "label": "Gemini 7d", "usedPct": 25, "resetsAt": future},
+    ]}
+    args = (
+        cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+    )
+    default_payload = build_payload(cfg, *args)
+    default_columns = [column["label"] for column in default_payload["columns"]]
+    expect(default_columns == ["ChatGPT", "Claude", "Antigravity", "Cursor", "DeepSeek"],
+           "默认菜单栏顺序不对：%s" % default_columns)
+    expect(default_payload.get("sourceOrder") == list(SOURCE_ORDER_DEFAULT),
+           "payload 应带上默认顺序：%s" % default_payload.get("sourceOrder"))
+    expect(_detail_source_sequence(default_payload["menu"])
+           == ["codex", "claude", "agy", "cursor", "deepseek"],
+           "默认详情顺序不对：%s" % _detail_source_sequence(default_payload["menu"]))
+
+    custom = deep_merge(cfg, {"display": {"sourceOrder": ["deepseek", "cursor", "codex"]}})
+    custom_payload = build_payload(custom, *args)
+    custom_columns = [column["label"] for column in custom_payload["columns"]]
+    expect(custom_columns == ["DeepSeek", "Cursor", "ChatGPT", "Claude", "Antigravity"],
+           "自定义菜单栏顺序不对：%s" % custom_columns)
+    expect(custom_payload.get("sourceOrder")
+           == ["deepseek", "cursor", "codex", "claude", "agy"],
+           "自定义顺序应补全缺失项：%s" % custom_payload.get("sourceOrder"))
+    expect(_detail_source_sequence(custom_payload["menu"])
+           == ["deepseek", "cursor", "codex", "claude", "agy"],
+           "自定义详情顺序不对：%s" % _detail_source_sequence(custom_payload["menu"]))
 
 
 def self_test():
@@ -2455,7 +2610,7 @@ def self_test():
     blob = _menu_blob(unconfigured)
     expect("Claude 不可用" in blob and "未配置密钥" in blob and "configure-claude-key" in blob,
            "未配置提示或入口不对：%s" % blob)
-    expect("ChatGPT Plus" in blob and "余额" in blob, "未配置 Claude 时其它区块应还在")
+    expect("ChatGPT" in blob and "余额" in blob, "未配置 Claude 时其它区块应还在")
     expect("用量面板" not in blob and "settings/usage" not in blob,
            "用量页不在数据源区块里：%s" % blob)
 
@@ -2474,7 +2629,7 @@ def self_test():
                    for entry in hidden["menu"]
                    for segment in (entry.get("segments") or [])),
            "关掉之后不能再出现 Claude 标题")
-    expect("ChatGPT Plus" in hidden_blob and "settings/usage" not in hidden_blob,
+    expect("ChatGPT" in hidden_blob and "settings/usage" not in hidden_blob,
            "关掉 Claude 只拿掉它自己的区块：%s" % hidden_blob)
     detail_only = deep_merge(cfg, {"claude": {"menu": False, "detail": True}})
     detail_payload = build_payload(
@@ -2518,7 +2673,7 @@ def self_test():
                for column in codex_down["columns"]),
            "只开菜单栏且读取失败时 ChatGPT 仍占位：%r" % (
                [(column["label"], column["value"]) for column in codex_down["columns"]],))
-    expect("ChatGPT Plus" not in _menu_blob(codex_down),
+    expect("ChatGPT" not in _menu_blob(codex_down),
            "详情关掉后，读取失败也不出现 ChatGPT 区块")
     expect(any(column["label"] == "DeepSeek" for column in shown["columns"]),
            "DeepSeek 不应被 Cursor 或 Claude 的状态影响")
@@ -2714,6 +2869,7 @@ def self_test():
             os.environ["PATH"] = old_path
         shutil.rmtree(probe)
 
+    _expect_source_order(expect)
     _expect_empty_states(expect)
     _expect_menu_detail(expect)
 

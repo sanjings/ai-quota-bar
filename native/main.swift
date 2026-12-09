@@ -586,6 +586,16 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(url)
     }
 
+    /// 用量面板跟随设置里保存的数据源顺序。该子菜单没有 Antigravity。
+    private func usagePanelOrder() -> [SettingsFormLayout.SourceID] {
+        guard let path = ConfigStore.configPath(besideScript: scriptPath),
+              let root = try? ConfigStore.load(from: path)
+        else {
+            return SettingsFormLayout.usagePanelOrder(SettingsFormLayout.defaultSourceOrder)
+        }
+        return SettingsFormLayout.usagePanelOrder(ConfigStore.Form.read(from: root).sourceOrder)
+    }
+
     /// 页脚不进 Python 菜单。用量页是固定链接；设置打开的是本 App 的窗口。
     private func addSettingsItem(to menu: NSMenu) {
         if menu.items.isEmpty || !menu.items[menu.items.count - 1].isSeparatorItem {
@@ -594,12 +604,14 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         let usage = NSMenuItem(title: "用量面板", action: nil, keyEquivalent: "")
         let pages = NSMenu()
         pages.autoenablesItems = false
-        for (title, href) in [
-            ("ChatGPT", "https://chatgpt.com/settings/usage"),
-            ("Claude", "https://claude.ai/settings/usage"),
-            ("Cursor", "https://cursor.com/dashboard?tab=spending"),
-            ("DeepSeek", "https://platform.deepseek.com/usage"),
-        ] {
+        let usagePages: [SettingsFormLayout.SourceID: (String, String)] = [
+            .codex: ("ChatGPT", "https://chatgpt.com/settings/usage"),
+            .claude: ("Claude", "https://claude.ai/settings/usage"),
+            .cursor: ("Cursor", "https://cursor.com/dashboard?tab=spending"),
+            .deepseek: ("DeepSeek", "https://platform.deepseek.com/usage"),
+        ]
+        for source in usagePanelOrder() {
+            guard let (title, href) = usagePages[source] else { continue }
             let page = NSMenuItem(title: title, action: #selector(openLink(_:)), keyEquivalent: "")
             page.target = self
             page.representedObject = URL(string: href)

@@ -51,8 +51,19 @@ extension SettingsFormLayout {
             throw SettingsFormLayoutTestFailure(description: "同一行出现了两次")
         }
 
-        if primaryRows.compactMap(sourceID) != SourceID.allCases {
-            throw SettingsFormLayoutTestFailure(description: "数据源开关应在首屏，顺序为 Cursor、ChatGPT、DeepSeek、Claude、Antigravity")
+        if primaryRows.compactMap(sourceID) != defaultSourceOrder {
+            throw SettingsFormLayoutTestFailure(description: "数据源开关应在首屏，默认顺序为 ChatGPT、Claude、Antigravity、Cursor、DeepSeek")
+        }
+        if normalizeSourceOrder(nil) != defaultSourceOrder {
+            throw SettingsFormLayoutTestFailure(description: "没有保存顺序时应使用默认顺序")
+        }
+        if normalizeSourceOrder(["deepseek", "deepseek", "nope", "codex"]).map(\.rawValue)
+            != ["deepseek", "codex", "claude", "agy", "cursor"] {
+            throw SettingsFormLayoutTestFailure(description: "顺序规范化应去重、丢掉未知项并补全")
+        }
+        if usagePanelOrder(normalizeSourceOrder(["cursor", "agy", "codex"])).map(\.rawValue)
+            != ["cursor", "codex", "claude", "deepseek"] {
+            throw SettingsFormLayoutTestFailure(description: "用量面板顺序不应包含 Antigravity")
         }
         for source in SourceID.allCases where advancedRows.contains(.source(source)) {
             throw SettingsFormLayoutTestFailure(description: "\(source.title) 不应放进高级")

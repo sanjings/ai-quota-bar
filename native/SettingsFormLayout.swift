@@ -49,6 +49,31 @@ enum SettingsFormLayout {
         }
     }
 
+    /// 从未调整过顺序时，设置列表、菜单栏、下拉详情都用这个顺序。
+    /// Grok Bot 在 Cursor 块里，不单独出现。
+    static let defaultSourceOrder: [SourceID] = [.codex, .claude, .agy, .cursor, .deepseek]
+
+    /// 丢掉未知和重复的 id，缺的按默认顺序补在后面。
+    static func normalizeSourceOrder(_ raw: [String]?) -> [SourceID] {
+        var ordered: [SourceID] = []
+        var seen = Set<String>()
+        for item in raw ?? [] {
+            guard let id = SourceID(rawValue: item), !seen.contains(item) else { continue }
+            seen.insert(item)
+            ordered.append(id)
+        }
+        for id in defaultSourceOrder where !seen.contains(id.rawValue) {
+            ordered.append(id)
+            seen.insert(id.rawValue)
+        }
+        return ordered
+    }
+
+    /// 用量面板子菜单没有 Antigravity，其余跟同一顺序。
+    static func usagePanelOrder(_ order: [SourceID]) -> [SourceID] {
+        order.filter { $0 != .agy }
+    }
+
     enum Row: Equatable {
         case source(SourceID)
         case notifications
@@ -77,7 +102,7 @@ enum SettingsFormLayout {
     }
 
     static let sections: [Section] = [
-        Section(title: "数据源", advanced: false, rows: SourceID.allCases.map { .source($0) }),
+        Section(title: "数据源", advanced: false, rows: defaultSourceOrder.map { .source($0) }),
         Section(title: "通知", advanced: false, rows: [.notifications, .notificationHelp]),
         Section(title: "阈值", advanced: false, rows: [.warn, .danger, .lowBalance]),
         Section(title: "更新", advanced: false, rows: [.autoUpdate, .updateHelp, .checkUpdate, .updateStatus]),

@@ -329,11 +329,11 @@ open "$PROJ/native/AI Quota Bar.app"
 保存前会先验证，通过后用 `security add-generic-password -U` 覆盖原来那条（服务名 `cursor-access-token`）。
 额度数字还在时，点「Token 有效至 … · 更换 token」这一整行。接口已经 401 时，点「配置 Cursor token」。
 
-**显示 `ChatGPT Plus 读取失败`**
+**显示 `ChatGPT Plus 不可用 · …`**
 
-常见原因：未安装 Codex CLI / 本机会话中无额度数据。需在 Codex CLI 用
+原因接在标题后面。常见原因：未安装 Codex CLI / 本机会话中无额度数据。需在 Codex CLI 用
 ChatGPT 订阅账号登录并直连官方（走本地代理/路由时额度字段不下发），
-跑一次任务后即可显示。
+跑一次任务后即可显示。这一项没有单独的配置入口。
 
 **显示 `DeepSeek 不可用 · 未配置密钥`**
 

@@ -1,18 +1,15 @@
-// QuotaBarView — 菜单栏自绘视图
+// QuotaBarView — 菜单栏自绘视图（Stats 风格）
 //
 // 为什么不用 NSStatusItem.button.attributedTitle：
 //   1. 垂直居中：attributedTitle 贴菜单栏上沿，只能用 baselineOffset 猜；
-//      自绘可以按字体度量把两行放在栏高正中。
-//   2. 列内对齐：标签和数值各自在列宽里居中，列距固定。
+//      自绘可以按字体度量精确居中。
+//   2. 列内对齐：自绘让每列标签相对自己的数值居中（Stats 的样子），
+//      空格补齐方案做不到。
 //   3. 无行高裁切风险（attributedTitle 的 maximumLineHeight 小于字体
 //      行高时会裁掉字形）。
 //
-// 字号和占位规则在 QuotaBarLayout。数值用等宽数字，并按 100% / 四位整数
-// 余额预留宽度，刷新时列宽不跟着位数变。
-//
 // 配色约定：菜单栏一律系统文字色（深色菜单栏下呈白色，自动适配），
 // 预警配色只出现在下拉菜单里（见 main.swift 的 buildMenu）。
-// 某一列没有数字时写「未取得」，仍是系统文字色，不另上预警色。
 
 import Cocoa
 
@@ -29,7 +26,7 @@ enum QuotaBarContent {
 
 final class QuotaBarView: NSView {
 
-    var content: QuotaBarContent = .placeholder(QuotaBarLayout.loadingText) {
+    var content: QuotaBarContent = .placeholder("…") {
         didSet {
             needsDisplay = true
             invalidateIntrinsicContentSize()
@@ -43,22 +40,25 @@ final class QuotaBarView: NSView {
 
     /// 布局参考高度：状态栏项窗口的真实高度（Tahoe 刘海屏为 33pt）。
     /// 系统给按钮的高度仍是老公约 22pt（即便窗口 33pt），按 bounds
-    /// 布局会永远拿不到大字号分支，垂直中心也会偏低。
+    /// 布局会永远拿不到大字号分支，垂直中心也会偏低约 5pt。
     private var layoutHeight: CGFloat { window?.frame.height ?? bounds.height }
 
-    private var typography: QuotaBarLayout.Typography {
-        QuotaBarLayout.typography(barHeight: Double(layoutHeight))
-    }
-
+    /// 数值字号随菜单栏高度自适应：高栏（刘海机型）用 12pt 对齐 Stats 观感，
+    /// 矮栏保持 10.5pt（再大两行排不下会裁切）。
+    private var valueFontSize: CGFloat { layoutHeight >= 23.5 ? 12 : 10.5 }
+    // 字体与字重对齐 Stats 源码（Kit/Widgets/Mini.swift）：
+    // 数值 systemFont regular（比例字体）、标签 7pt light
     private var valueFont: NSFont {
-        font(size: typography.valueSize, weight: typography.valueWeight, tabular: typography.tabularDigits)
+        .systemFont(ofSize: valueFontSize, weight: .regular)
     }
+    private let labelFont = NSFont.systemFont(ofSize: 7, weight: .light)
+    private let singleFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
 
-    private var labelFont: NSFont {
-        font(size: typography.labelSize, weight: typography.labelWeight, tabular: false)
-    }
-
-    private var columnGap: CGFloat { CGFloat(typography.columnGap) }
+    /// 列间距（pt）
+    private let columnGap: CGFloat = 10
+    /// 标签基线高出数值大写字顶的距离（pt）。像素实测（纯数字底部对齐
+    /// Stats）：rowGap=3.0 时数字底比 Stats 高 1px，3.5 正好齐平
+    private let rowGap: CGFloat = 3.5
 
     // 注意：不要使用 isFlipped = true。
     // 实测 NSString.draw(at:) 在翻转上下文里绘制点会变成"文本顶部"，
@@ -71,7 +71,7 @@ final class QuotaBarView: NSView {
         let width: CGFloat
         switch content {
         case .placeholder(let text), .error(let text):
-            width = textWidth(text, font: valueFont)
+            width = textWidth(text, font: singleFont)
         case .columns(let cols):
             width = cols.map(columnWidth).reduce(0, +)
                 + columnGap * CGFloat(max(cols.count - 1, 0))
@@ -79,68 +79,30 @@ final class QuotaBarView: NSView {
         return NSSize(width: ceil(width), height: NSView.noIntrinsicMetric)
     }
 
-    private func font(size: Double, weight: String, tabular: Bool) -> NSFont {
-        let nsWeight: NSFont.Weight = weight == "semibold" ? .semibold : .medium
-        let points = CGFloat(size)
-        if tabular {
-            return .monospacedDigitSystemFont(ofSize: points, weight: nsWeight)
-        }
-        return .systemFont(ofSize: points, weight: nsWeight)
-    }
-
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: font]).width
     }
 
-    private func textAttrs(_ font: NSFont) -> [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: NSColor.labelColor]
+    private var valueAttrs: [NSAttributedString.Key: Any] {
+        [.font: valueFont, .foregroundColor: NSColor.labelColor]
     }
 
-    private func plan(for column: QuotaColumn) -> QuotaBarLayout.ColumnPlan {
-        QuotaBarLayout.columnPlan(label: column.label, value: column.value)
+    private var labelAttrs: [NSAttributedString.Key: Any] {
+        [.font: labelFont, .foregroundColor: NSColor.labelColor]
     }
 
-    /// 样本宽度和实际字符串宽度取较大者。等宽数字下，100% 与 000% 同宽，
-    /// 4% 更窄，所以列宽停在样本上，不随当前位数变。
-    private func valueBlockWidth(_ plan: QuotaBarLayout.ColumnPlan) -> CGFloat {
-        switch plan.shown {
-        case .message(let text):
-            return max(samplesWidth(plan.widthSamples), textWidth(text, font: valueFont))
-        case .segments(let segments):
-            return segmentBlockWidth(segments, samples: plan.widthSamples)
-        }
-    }
-
-    private func samplesWidth(_ samples: [String]) -> CGFloat {
-        var width: CGFloat = 0
-        let gap = textWidth(QuotaBarLayout.valueSeparator, font: valueFont)
-        for (index, sample) in samples.enumerated() {
-            if index > 0 { width += gap }
-            width += textWidth(sample, font: valueFont)
-        }
-        return width
-    }
-
-    private func segmentBlockWidth(_ segments: [String], samples: [String]) -> CGFloat {
-        var width: CGFloat = 0
-        let gap = textWidth(QuotaBarLayout.valueSeparator, font: valueFont)
-        for (index, pair) in zip(segments, samples).enumerated() {
-            if index > 0 { width += gap }
-            width += max(textWidth(pair.0, font: valueFont), textWidth(pair.1, font: valueFont))
-        }
-        return width
-    }
-
-    private func columnWidth(_ column: QuotaColumn) -> CGFloat {
-        let planned = plan(for: column)
-        return max(textWidth(column.label, font: labelFont), valueBlockWidth(planned))
+    private func columnWidth(_ col: QuotaColumn) -> CGFloat {
+        max(textWidth(col.label, font: labelFont),
+            (col.value as NSString).size(withAttributes: valueAttrs).width)
     }
 
     // MARK: - 绘制
 
     override func draw(_ dirtyRect: NSRect) {
         switch content {
-        case .placeholder(let text), .error(let text):
+        case .placeholder(let text):
+            drawSingleLine(text)
+        case .error(let text):
             drawSingleLine(text)
         case .columns(let cols):
             drawColumns(cols)
@@ -148,76 +110,41 @@ final class QuotaBarView: NSView {
     }
 
     private func drawSingleLine(_ text: String) {
-        let x = (bounds.width - textWidth(text, font: valueFont)) / 2
-        draw(text, at: NSPoint(x: x, y: centeredBaseline(for: valueFont)), font: valueFont)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: singleFont, .foregroundColor: NSColor.labelColor,
+        ]
+        let x = (bounds.width - textWidth(text, font: singleFont)) / 2
+        (text as NSString).draw(at: NSPoint(x: x, y: centeredBaseline(for: singleFont)),
+                                withAttributes: attrs)
     }
 
     private func drawColumns(_ cols: [QuotaColumn]) {
-        let lines = baselines()
+        // draw(at:) 的点 = 该行 baseline 起点（y 自底向上，已离屏实测确认）。
+        // 垂直锚点 = 标签墨水顶距（像素实测 Stats 同一菜单栏截图：
+        // 标签顶距 7.5pt）；数值基线 = 标签基线 - 大写高 - rowGap
+        let labelBaseline = layoutHeight - labelTopPad - labelFont.capHeight
+        let valueBaseline = max(labelBaseline - valueFont.capHeight - rowGap,
+                                1 - valueFont.descender)   // 矮栏兜底：不裁切
+
         var x: CGFloat = 0
-        for column in cols {
-            let planned = plan(for: column)
-            let width = columnWidth(column)
-            let labelWidth = textWidth(column.label, font: labelFont)
-            let blockWidth = valueBlockWidth(planned)
-            draw(column.label,
-                 at: NSPoint(x: x + (width - labelWidth) / 2, y: lines.label),
-                 font: labelFont)
-            drawValue(planned,
-                      left: x + (width - blockWidth) / 2,
-                      baseline: lines.value)
-            x += width + columnGap
+        for col in cols {
+            // 列内左对齐：标签与数值的左边缘对齐（列宽仍取两者较大值，
+            // 保证列间距一致）
+            (col.label as NSString).draw(at: NSPoint(x: x, y: labelBaseline),
+                                         withAttributes: labelAttrs)
+            (col.value as NSString).draw(at: NSPoint(x: x, y: valueBaseline),
+                                         withAttributes: valueAttrs)
+            x += columnWidth(col) + columnGap
         }
     }
 
-    private func drawValue(_ plan: QuotaBarLayout.ColumnPlan, left: CGFloat, baseline: CGFloat) {
-        switch plan.shown {
-        case .message(let text):
-            let block = valueBlockWidth(plan)
-            let width = textWidth(text, font: valueFont)
-            draw(text, at: NSPoint(x: left + (block - width) / 2, y: baseline), font: valueFont)
-        case .segments(let segments):
-            var x = left
-            let separator = QuotaBarLayout.valueSeparator
-            let gap = textWidth(separator, font: valueFont)
-            for (index, pair) in zip(segments, plan.widthSamples).enumerated() {
-                if index > 0 {
-                    draw(separator, at: NSPoint(x: x, y: baseline), font: valueFont)
-                    x += gap
-                }
-                let box = max(textWidth(pair.0, font: valueFont), textWidth(pair.1, font: valueFont))
-                let textW = textWidth(pair.0, font: valueFont)
-                draw(pair.0, at: NSPoint(x: x + box - textW, y: baseline), font: valueFont)
-                x += box
-            }
-        }
-    }
-
-    /// 两行作为一个整体在菜单栏高度里居中。行距留在标签下降部（p、g、y）
-    /// 和数字大写字顶之间，避免叠在一起。
-    private func baselines() -> (label: CGFloat, value: CGFloat) {
-        let gap = CGFloat(typography.rowGap)
-        let labelAscent = labelFont.ascender
-        let labelDescent = -labelFont.descender
-        let valueCap = valueFont.capHeight
-        let valueDescent = -valueFont.descender
-        let ink = labelAscent + labelDescent + gap + valueCap + valueDescent
-        let topPad = max(1, (layoutHeight - ink) / 2)
-        let labelBaseline = layoutHeight - topPad - labelAscent
-        var valueBaseline = labelBaseline - labelDescent - gap - valueCap
-        let lowest = -valueFont.descender
-        if valueBaseline < lowest {
-            valueBaseline = lowest
-        }
-        return (labelBaseline, valueBaseline)
-    }
+    /// 标签墨水顶到菜单栏窗口顶的距离（pt）。像素实测对齐 Stats：
+    /// 同一截图里 Stats 标签顶比我们低 5px（≈2.5pt）——Tahoe 浮动菜单栏
+    /// 窗口顶部有约 3pt 透明边距，故锚点值小于视觉上的栏顶距
+    private let labelTopPad: CGFloat = 5.0
 
     private func centeredBaseline(for font: NSFont) -> CGFloat {
         (layoutHeight - (font.ascender - font.descender)) / 2 - font.descender
-    }
-
-    private func draw(_ text: String, at point: NSPoint, font: NSFont) {
-        (text as NSString).draw(at: point, withAttributes: textAttrs(font))
     }
 
     // MARK: - 视图尺寸跟随窗口

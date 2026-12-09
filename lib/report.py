@@ -128,7 +128,7 @@ COLOR = {
 # 与 native/MenuDetailLayout.swift 的 percentRight、meterGap 保持一致。
 LABEL_TAB = 15
 PERCENT_RIGHT = 168
-METER_CELL_PT = 7
+METER_CELL_PT = 14
 
 # --------------------------------------------------------------------------
 # 配置与缓存
@@ -913,13 +913,59 @@ def apply_reset_inference(codex):
     return out
 
 
+def _epoch_from_iso(ts):
+    if not isinstance(ts, str) or not ts:
+        return None
+    text = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def newest_codex_limits(files):
+    """files 是 (mtime, path)，从新到旧。返回时间戳最新的一份 rate_limits。
+
+    会话文件被续写时 mtime 会更新，里面的额度行可能还是旧的，
+    不能见到第一个含额度的文件就停。文件的 mtime 不会早于它里面
+    任何一行的写入时间；一旦 mtime 已经早于目前找到的额度时间，后面的更老。
+    """
+    best_ts = None
+    best_epoch = None
+    best_rl = None
+    for mtime, path in files:
+        if best_epoch is not None and mtime < best_epoch:
+            break
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                for line in handle:
+                    if '"rate_limits"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    limits = (obj.get("payload") or {}).get("rate_limits") or {}
+                    if not (limits.get("primary")):
+                        continue
+                    ts = obj.get("timestamp") or ""
+                    epoch = _epoch_from_iso(ts)
+                    if best_ts is None or (epoch is not None and (
+                            best_epoch is None or epoch > best_epoch)) or (
+                            epoch is None and ts > (best_ts or "")):
+                        best_ts = ts
+                        best_epoch = epoch
+                        best_rl = limits
+        except OSError:
+            continue
+    return best_rl
+
+
 def fetch_codex():
     """扫描 ~/.codex/sessions 下最近修改的 rollout jsonl，
     取时间戳最新的一条有效 rate_limits（订阅登录直连时才非 null）。"""
     if not os.path.isdir(CODEX_SESSIONS_DIR):
         raise RuntimeError("未找到 ~/.codex/sessions，请确认已安装 Codex CLI")
-    # 按修改时间倒序，只看最近的会话文件；数据只在 turn 结束时刷新，
-    # 更老的文件不可能有更新的数据，找到即停。
     files = []
     for dirpath, _, filenames in os.walk(CODEX_SESSIONS_DIR):
         for name in filenames:
@@ -933,32 +979,7 @@ def fetch_codex():
     if not files:
         raise RuntimeError("~/.codex/sessions 下没有会话记录")
     files.sort(reverse=True)
-
-    best_ts = None
-    best_rl = None
-    for _, path in files[:30]:
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-                for line in handle:
-                    if '"rate_limits"' not in line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    payload = obj.get("payload") or {}
-                    limits = payload.get("rate_limits") or {}
-                    primary = limits.get("primary")
-                    if not primary:
-                        continue
-                    ts = obj.get("timestamp") or ""
-                    if best_ts is None or ts > best_ts:
-                        best_ts = ts
-                        best_rl = limits
-        except OSError:
-            continue
-        if best_rl is not None:
-            break
+    best_rl = newest_codex_limits(files[:30])
     if best_rl is None:
         raise RuntimeError("Codex 会话中没有额度数据（需 ChatGPT 订阅登录且直连）")
 
@@ -1801,9 +1822,9 @@ def _menu_signature(entry):
 
 def _expect_menu_detail(expect):
     """下拉详情的层级、进度和可点行。不改阈值，只检查菜单怎么排。"""
-    expect(meter_geometry(150, 8) == {"progress": 100.0, "meter": 56},
-           "超过 100 的进度应夹到满格，8 格对应 56pt")
-    expect(meter_geometry(-3, 8) == {"progress": 0.0, "meter": 56},
+    expect(meter_geometry(150, 8) == {"progress": 100.0, "meter": 112},
+           "超过 100 的进度应夹到满格，8 格对应 112pt")
+    expect(meter_geometry(-3, 8) == {"progress": 0.0, "meter": 112},
            "负数进度仍留一条空轨")
     expect(meter_geometry(12, 0) is None and meter_geometry(12, -2) is None,
            "格数为 0 时不留下空进度")
@@ -1818,6 +1839,9 @@ def _expect_menu_detail(expect):
            "百分比右缘和 Swift 绘制位置不一致")
     expect("static let meterGap: Double = 12" in swift_layout,
            "进度轨与百分比的间距应保持 12pt")
+    expect("static let rowIndent: CGFloat = %d" % LABEL_TAB in open(
+        os.path.join(os.path.dirname(layout_src), "main.swift"), encoding="utf-8").read(),
+           "额度行缩进和进度轨右缘留白不一致")
 
     future = time.time() + 3 * 86400
     cfg = deep_merge(DEFAULT_CONFIG, {"agy": {"menu": True, "detail": True}})
@@ -1884,7 +1908,7 @@ def _expect_menu_detail(expect):
         expect(entry["segments"][1]["emphasis"] == "semibold", "主数字应比名称更重")
         expect(entry.get("progress") == float(entry["segments"][1]["text"].strip().rstrip("%")),
                "进度应跟这一行的百分比一致")
-        expect(entry.get("meter") == 56, "默认 8 格应是 56pt")
+        expect(entry.get("meter") == 112, "默认 8 格应是 112pt")
         expect(not (entry.get("action") or entry.get("href") or entry.get("refresh")),
                "进度行不是可点行")
 
@@ -1911,7 +1935,7 @@ def _expect_menu_detail(expect):
            "55%% 合计是预警，并带进度")
 
     zero = [entry for entry in rows("Gemini 5h")]
-    expect(len(zero) == 1 and zero[0].get("progress") == 0.0 and zero[0].get("meter") == 56,
+    expect(len(zero) == 1 and zero[0].get("progress") == 0.0 and zero[0].get("meter") == 112,
            "0%% 仍占一条进度轨，避免这一列时有时无")
     expect(percent_segment(rows("Claude 7d")[0])["tone"] == "danger",
            "90%% 的额度桶是危险色")
@@ -2011,6 +2035,33 @@ def self_test():
     empty = verify_claude_key("   ")
     expect(empty.get("ok") is False and "没有读到" in (empty.get("error") or ""),
            "空白应提示没有内容")
+
+    import shutil
+    import tempfile
+    codex_dir = tempfile.mkdtemp()
+    stale = os.path.join(codex_dir, "stale.jsonl")
+    fresh = os.path.join(codex_dir, "fresh.jsonl")
+
+    def codex_line(ts, pct):
+        return json.dumps({
+            "timestamp": ts,
+            "payload": {"rate_limits": {
+                "primary": {"used_percent": pct, "resets_at": 1},
+            }},
+        }) + "\n"
+
+    with open(stale, "w", encoding="utf-8") as handle:
+        handle.write(codex_line("2026-12-03T08:22:54.451Z", 51))
+    with open(fresh, "w", encoding="utf-8") as handle:
+        handle.write(codex_line("2026-12-09T01:44:25.843Z", 10))
+    os.utime(stale, (time.time(), time.time()))
+    os.utime(fresh, (time.time() - 3600, time.time() - 3600))
+    picked = newest_codex_limits(sorted(
+        ((os.path.getmtime(path), path) for path in (stale, fresh)),
+        reverse=True))
+    expect(picked and picked["primary"]["used_percent"] == 10,
+           "后被续写的旧会话不能盖过更新的额度行：%r" % (picked,))
+    shutil.rmtree(codex_dir)
 
     expect(claude_bucket({"utilization": None, "resets_at": "2026-01-01T00:00:00Z"}) is None,
            "缺失的百分比不能当成 0")

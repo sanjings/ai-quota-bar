@@ -25,7 +25,7 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题仍是「ChatGPT Plus」。
 
-点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，菜单栏对应那一列显示「未取得」，下拉里说明原因，其余照常，这不是安装失败。
+点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 ---
 
@@ -47,7 +47,7 @@ zip 里是 ad-hoc 签名的 `AI Quota Bar.app`，以及同层的 `quota.1m.sh`�
 5. **打开 `.app`**。再双击 `AI Quota Bar.app`。系统设置 → 隐私与安全性里的「仍要打开」，以及右键 → 打开，有时也能过；仍提示已损坏时，回到第 4 步。
 6. **开机自启（可选）**。把**这个解压目录里的** `AI Quota Bar.app` 加进登录项，不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
 
-配置改同目录的 `config.json`，改完无需重启，下一轮刷新生效。缓存写在同目录的 `cache/`，第一次取数后出现。Cursor / DeepSeek / Claude 的凭证写在本机钥匙串，步骤与源码安装相同，见下文「配置」。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，菜单栏对应那一列显示「未取得」，下拉里说明原因，其余照常，这不是安装失败。
+配置改同目录的 `config.json`，改完无需重启，下一轮刷新生效。缓存写在同目录的 `cache/`，第一次取数后出现。Cursor / DeepSeek / Claude 的凭证写在本机钥匙串，步骤与源码安装相同，见下文「配置」。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 要求：macOS 12 或更新，以及本机有 `/usr/bin/python3`（安装 Xcode 命令行工具后就有）。`release.yml` 在 `macos-latest` 上打出来的是 **arm64** 可执行文件。Intel Mac 跑不了这个包，请按下面的「快速开始」在本机编译。
 
@@ -179,7 +179,7 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 
 本机需要已登录的官方 Antigravity CLI（命令名是 `agy`）。官方安装包放在 `~/.local/bin`，Homebrew 放在 `/opt/homebrew/bin` 或 `/usr/local/bin`。菜单栏作为登录项启动时，PATH 里没有这些目录，程序会按这个顺序自己找。菜单栏每 5 分钟执行一次 `agy --print /usage --output-format json`。登录和向 Google 的请求都发生在这个官方命令里，本程序不读 OAuth，也不自己发请求。`/usage` 不返回套餐名。
 
-菜单栏是 Gemini 5 小时和 Gemini 7 天的已用百分比，颜色看这两格里较高的一格。详情里再列出 Argon 每周额度，以及 Claude 和 GPT 共用的 5 小时、7 天。不认识的额度桶不显示。没登录时这个命令会打出登录链接并干等，程序看到后马上结束它，链接不留下，菜单栏这一列显示「未取得」，下拉里写未登录。没装官方命令，或 30 秒内没有返回时，菜单栏同样是「未取得」，下拉里写不可用，其余照常。没装时下一分钟再查；其余失败等 5 分钟再试，所以登录后最多 5 分钟才会出数。默认两处都关，在设置里分开勾选「菜单栏」和「详情」。
+菜单栏是 Gemini 5 小时和 Gemini 7 天的已用百分比，颜色看这两格里较高的一格。详情里再列出 Argon 每周额度，以及 Claude 和 GPT 共用的 5 小时、7 天。不认识的额度桶不显示。没登录时这个命令会打出登录链接并干等，程序看到后马上结束它，链接不留下，这一列显示未登录。没装官方命令，或 30 秒内没有返回时，这一列显示不可用，其余照常。没装时下一分钟再查；其余失败等 5 分钟再试，所以登录后最多 5 分钟才会出数。默认两处都关，在设置里分开勾选「菜单栏」和「详情」。
 
 ### 配置 DeepSeek 密钥
 
@@ -403,8 +403,7 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
   │   ├── main.swift           #   程序主体（脚本定位、定时刷新、菜单构建）
   │   ├── QuotaNotifier.swift  #   系统通知和权限引导
   │   ├── UpdateCheck.swift    #   后台询问最新正式 Release；「立即更新」时下载并校验
-  │   ├── QuotaBarLayout.swift #   菜单栏字号、列宽和空态文案
-  │   ├── QuotaBarView.swift   #   菜单栏自绘视图
+  │   ├── QuotaBarView.swift   #   菜单栏自绘视图（外观参数在此）
   │   ├── make_icon.swift      #   App 图标生成器（代码绘制，可复现）
   │   ├── AppIcon.iconset/     #   图标中间产物（git 忽略，make_icon 生成）
   │   ├── AppIcon.icns         #   构建用图标（iconutil 生成，git 忽略）
@@ -424,7 +423,7 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
 
 ## 改动与卸载
 
-**修改外观**（字体、间距、配色、菜单栏空态文案）→ 改 `native/QuotaBarView.swift` 和 `native/QuotaBarLayout.swift`，然后：
+**修改外观**（字体、间距、配色）→ 改 `native/QuotaBarView.swift`，然后：
 
 ```bash
 bash native/build.sh

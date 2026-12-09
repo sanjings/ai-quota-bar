@@ -23,8 +23,8 @@ struct MenuRGB: Equatable {
 enum MenuDetailLayout {
     static let percentRight: Double = 168
     static let meterGap: Double = 12
-    static let defaultMeterPoints: Double = 56
-    static let barHeight: Double = 4
+    static let defaultMeterPoints: Double = 112
+    static let barHeight: Double = 6
 
     static func meterOrigin(percentRight: Double?) -> Double {
         (percentRight ?? self.percentRight) + meterGap

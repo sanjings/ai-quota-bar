@@ -209,7 +209,10 @@ private func meterTone(of entry: MenuEntry) -> String {
 /// 自绘视图原点靠左 3.5pt，20 - 3.5 = 16.5。tab 停靠位按这个原点调校。
 private enum MenuRowMetrics {
     static let leadingInset: CGFloat = 16.5
-    static let trailingInset: CGFloat = 4
+    /// 额度行名称的 tab，与 report.py 的 LABEL_TAB 相同。
+    /// 进度轨右缘留白要和「5小时额度」这一列的左缘相同，不是数据源标题。
+    static let rowIndent: CGFloat = 15
+    static let trailingInset: CGFloat = leadingInset + rowIndent
     static let verticalPadding: CGFloat = 6
 
     static func frame(for content: NSAttributedString, minimumTextWidth: CGFloat) -> NSRect {
@@ -333,7 +336,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             barView.onClick = { [weak self] in self?.handleClick() }
         }
 
-        setContent(.placeholder(QuotaBarLayout.loadingText))
+        setContent(.placeholder("额度 --"))
         QuotaNotifier.install()
         refresh()
 
@@ -654,7 +657,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 
     private func setError() {
-        setContent(.error(QuotaBarLayout.failureText))
+        setContent(.error("额度 !"))
     }
 
     // MARK: 下拉菜单

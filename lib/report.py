@@ -1365,33 +1365,6 @@ def fmt_clock(epoch):
     return datetime.fromtimestamp(epoch).strftime("%m/%d %H:%M")
 
 
-def relative_time(epoch, now=None):
-    """把过去的 epoch 秒数转成「刚刚 / X 分钟前 / X 小时前 / X 天前」。
-
-    epoch 缺失或非法时返回空串，由调用方决定是否显示。
-    用于 ChatGPT 详情说明数据来自本地 Codex 会话快照，而非实时接口。
-    """
-    if not epoch:
-        return ""
-    try:
-        epoch = float(epoch)
-    except (TypeError, ValueError):
-        return ""
-    now = time.time() if now is None else float(now)
-    delta = now - epoch
-    if delta < 0:
-        delta = 0
-    if delta < 60:
-        return "刚刚"
-    minutes = int(delta // 60)
-    if minutes < 60:
-        return "%d 分钟前" % minutes
-    hours = int(minutes // 60)
-    if hours < 24:
-        return "%d 小时前" % hours
-    return "%d 天前" % int(hours // 24)
-
-
 def countdown(ms_end, with_minutes=True):
     """距重置的剩余时长（纯时长，不含"重置"字样，上下文由调用方补）。
     with_minutes=False 时超 1 天只到小时（ChatGPT 合并行用，控制菜单宽度）；
@@ -2038,10 +2011,6 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
                                                        with_minutes=False))))
-        # 数据来自本地 Codex 会话快照，不是实时接口；标出记录时间避免误以为刷新失效。
-        snapshot_rel = relative_time(codex.get("snapshotAt"))
-        menu.append(note(
-            "\t基于 Codex 会话" + (" · " + snapshot_rel if snapshot_rel else "")))
     elif codex_detail and codex_err:
         menu.append(separator())
         # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
@@ -2428,11 +2397,8 @@ def _expect_menu_detail(expect):
            "重置时间应是较小的次要说明，不跟主数字抢颜色")
     expect(any("计费周期" in _menu_text(entry) and entry.get("style") == "note"
                for entry in menu), "计费周期还在，并且是次要说明")
-    snapshot = [entry for entry in menu if "基于 Codex 会话" in _menu_text(entry)]
-    expect(len(snapshot) == 1 and "分钟前" in _menu_text(snapshot[0])
-           and snapshot[0].get("tone") == "secondary"
-           and snapshot[0].get("style") == "note",
-           "ChatGPT 应显示 Codex 会话快照时间，且为次要说明：%r" % (snapshot,))
+    expect(not any("基于 Codex 会话" in _menu_text(entry) for entry in menu),
+           "ChatGPT 下拉不应再显示「基于 Codex 会话」行")
 
     header = [entry for entry in menu
               if percent_segment(entry) and "55.0%" in _menu_text(entry)]
@@ -3292,14 +3258,6 @@ def _expect_guardrails(expect):
     resolve(True, codex_fetch, {"ts": 0.0, "snapshotAt": 1}, False)
     expect(codex_calls["n"] == 1, "手动刷新 ChatGPT 应重扫本地文件")
 
-    # ChatGPT 快照相对时间
-    snap_now = 1_700_000_000.0
-    expect(relative_time(snap_now - 30, now=snap_now) == "刚刚", "30 秒内显示刚刚")
-    expect(relative_time(snap_now - 5 * 60, now=snap_now) == "5 分钟前", "分钟级")
-    expect(relative_time(snap_now - 3 * 3600, now=snap_now) == "3 小时前", "小时级")
-    expect(relative_time(snap_now - 2 * 86400, now=snap_now) == "2 天前", "天级")
-    expect(relative_time(None, now=snap_now) == "", "缺失快照时间返回空串")
-    expect(relative_time("bad", now=snap_now) == "", "非法快照时间返回空串")
     inferred = apply_reset_inference({
         "snapshotAt": 123, "primaryPct": 5, "primaryResetsAt": 0,
         "secondaryPct": 5, "secondaryResetsAt": 0})

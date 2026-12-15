@@ -1611,13 +1611,13 @@ def skipped_result(cached, *errors):
 
 
 def update_last_errors(last_errors, entries, skip_network=False):
-    """更新持久化错误映射：防连点跳过时不修改；仅真实取数成功（无 err 且非 stale）才清除。"""
+    """更新持久化错误映射：防连点跳过与 TTL 缓存命中均不修改；仅真实取数成功才清除。"""
     if skip_network:
         return
-    for key, data, err, stale in entries:
+    for key, data, err, stale, cache_hit in entries:
         if err:
             last_errors[key] = err
-        elif not stale and data is not None and not data.get("error"):
+        elif not cache_hit and not stale and data is not None and not data.get("error"):
             last_errors.pop(key, None)
 
 
@@ -3178,7 +3178,9 @@ def _expect_guardrails(expect):
         last_error=stale_last_errors.get("cursor"), now=1000.0)
     stale_state["manualTs"] = 1000.0
     update_last_errors(
-        stale_last_errors, [("cursor", data1, err1, stale1)], skip_network=skip_1)
+        stale_last_errors,
+        [("cursor", data1, err1, stale1, False)],
+        skip_network=skip_1)
     expect(timeout_calls["n"] == 1 and data1 == expired_cached
            and stale1 is True and err1 == "请求超时"
            and stale_last_errors.get("cursor") == "请求超时",
@@ -3191,7 +3193,9 @@ def _expect_guardrails(expect):
         current_cid=cid_a, manual=manual_2, skip_fetch=skip_2,
         last_error=stale_last_errors.get("cursor"), now=1002.0)
     update_last_errors(
-        stale_last_errors, [("cursor", data2, err2, stale2)], skip_network=skip_2)
+        stale_last_errors,
+        [("cursor", data2, err2, stale2, False)],
+        skip_network=skip_2)
     expect(timeout_calls["n"] == 1 and data2 == expired_cached
            and stale2 is True and err2 == "请求超时"
            and stale_last_errors.get("cursor") == "请求超时",
@@ -3203,9 +3207,80 @@ def _expect_guardrails(expect):
         current_cid=cid_a, manual=manual_3, skip_fetch=skip_3,
         last_error=stale_last_errors.get("cursor"), now=1015.0)
     update_last_errors(
-        stale_last_errors, [("cursor", data3, err3, stale3)], skip_network=skip_3)
+        stale_last_errors,
+        [("cursor", data3, err3, stale3, False)],
+        skip_network=skip_3)
     expect(timeout_calls["n"] == 2 and data3["modelsPct"] == 55.0
            and stale3 is False and err3 is None and "cursor" not in stale_last_errors,
+           "满 10 秒真实取数成功后应清除 lastErrors")
+
+    # TTL 内缓存 -> 手动超时写入 lastErrors -> 自动刷新命中 TTL 缓存（不清除）-> 手动连点仍保留 stale=True 与失败提示 -> 满 10 秒真实取数成功后清除
+    ttl_edge_calls = {"n": 0}
+
+    def ttl_edge_fetcher():
+        ttl_edge_calls["n"] += 1
+        if ttl_edge_calls["n"] == 1:
+            raise RuntimeError("请求超时")
+        return {"ts": 1015.0, "credId": cid_a, "modelsPct": 66.0}
+
+    ttl_edge_state = {}
+    ttl_edge_errors = {}
+    fresh_cached = {"ts": 940.0, "credId": cid_a, "modelsPct": 22.0}
+    m1, s1 = network_manual_skip(True, ttl_edge_state, 1000.0)
+    d1, e1, st1, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m1, skip_fetch=s1,
+        last_error=ttl_edge_errors.get("cursor"), now=1000.0)
+    ttl_edge_state["manualTs"] = 1000.0
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d1, e1, st1, False)],
+        skip_network=s1)
+    expect(ttl_edge_calls["n"] == 1 and st1 is True and e1 == "请求超时"
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "TTL 内手动超时应写入 lastErrors")
+
+    # 1 秒后自动刷新命中 TTL 缓存（fresh=True, manual=False）：未真正取数，不得清除 lastErrors
+    m_auto, s_auto = network_manual_skip(False, ttl_edge_state, 1001.0)
+    d_auto, e_auto, st_auto, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m_auto, skip_fetch=s_auto,
+        last_error=ttl_edge_errors.get("cursor"), now=1001.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d_auto, e_auto, st_auto, True and not m_auto)],
+        skip_network=s_auto)
+    expect(ttl_edge_calls["n"] == 1 and e_auto is None and st_auto is False
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "自动刷新命中 TTL 缓存时不得清除 lastErrors")
+
+    # 2 秒内手动连点：仍保留 stale=True 与失败提示
+    m2, s2 = network_manual_skip(True, ttl_edge_state, 1002.0)
+    d2, e2, st2, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m2, skip_fetch=s2,
+        last_error=ttl_edge_errors.get("cursor"), now=1002.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d2, e2, st2, True and not m2)],
+        skip_network=s2)
+    expect(ttl_edge_calls["n"] == 1 and d2 == fresh_cached
+           and st2 is True and e2 == "请求超时"
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "自动刷新命中 TTL 后手动连点仍应保留 stale=True 与上次错误")
+
+    # 满 10 秒手动刷新真实取数成功后清除 lastErrors
+    m3, s3 = network_manual_skip(True, ttl_edge_state, 1015.0)
+    d3, e3, st3, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m3, skip_fetch=s3,
+        last_error=ttl_edge_errors.get("cursor"), now=1015.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d3, e3, st3, True and not m3)],
+        skip_network=s3)
+    expect(ttl_edge_calls["n"] == 2 and d3["modelsPct"] == 66.0
+           and st3 is False and e3 is None and "cursor" not in ttl_edge_errors,
            "满 10 秒真实取数成功后应清除 lastErrors")
     # ChatGPT 手动时始终 fresh=False，本地重扫不受节流影响
     codex_calls = {"n": 0}
@@ -3854,27 +3929,30 @@ def main():
         return menu or detail
 
     cursor_on = active("cursor")
+    cursor_fresh = is_fresh("cursor") if cursor_on else False
     cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
         "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
-        is_fresh("cursor") if cursor_on else False,
+        cursor_fresh,
         state, current_cid=provider_cred_id("cursor") if cursor_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("cursor"), now=now)
     deepseek_on = active("deepseek")
+    deepseek_fresh = is_fresh("deepseek") if deepseek_on else False
     deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve_guarded(
         "deepseek", deepseek_on,
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
         cached_entry("deepseek"),
-        is_fresh("deepseek") if deepseek_on else False,
+        deepseek_fresh,
         state, current_cid=provider_cred_id("deepseek") if deepseek_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("deepseek"), now=now)
     claude_on = active("claude")
+    claude_fresh = is_fresh("claude") if claude_on else False
     claude, claude_err, claude_stale, drop_claude = resolve_guarded(
         "claude", claude_on,
         lambda: fetch_claude(claude_service_name(cfg)),
         cached_entry("claude"),
-        is_fresh("claude") if claude_on else False,
+        claude_fresh,
         state, current_cid=provider_cred_id("claude") if claude_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("claude"), now=now)
@@ -3885,6 +3963,7 @@ def main():
     # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
     # 手动刷新绕过冷却，但同样受 10 秒防连点约束。
     agy_on = active("agy", default=False)
+    agy_fresh = is_fresh("agy") if agy_on else False
     agy_failed = cached_entry("agyFailed") or {}
     if not agy_on:
         agy, agy_err, agy_stale, drop_agy = None, None, False, False
@@ -3901,7 +3980,7 @@ def main():
         else:
             agy, agy_err, agy_stale, drop_agy = resolve(
                 agy_on, fetch_agy, cached_entry("agy"),
-                is_fresh("agy") and not manual_network)
+                agy_fresh and not manual_network)
             # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
             if agy_err and agy_err != "未安装":
                 state["agyFailed"] = {"ts": now, "error": agy_err}
@@ -3926,14 +4005,18 @@ def main():
             state.pop(key, None)
         elif data is not None and not data.get("error"):
             state[key] = data
-    # 记住上一次取数错误，供 10 秒防连点跳过时回显；防连点跳过时不修改，仅真实取数成功后清除。
+    # 记住上一次取数错误，供 10 秒防连点跳过时回显；防连点跳过与 TTL 缓存命中均不修改，仅真实取数成功后清除。
     update_last_errors(
         last_errors,
         (
-            ("cursor", cursor, cursor_err, cursor_stale),
-            ("deepseek", deepseek, deepseek_err, deepseek_stale),
-            ("claude", claude, claude_err, claude_stale),
-            ("agy", agy, agy_err, agy_stale),
+            ("cursor", cursor, cursor_err, cursor_stale,
+             cursor_fresh and not manual_network),
+            ("deepseek", deepseek, deepseek_err, deepseek_stale,
+             deepseek_fresh and not manual_network),
+            ("claude", claude, claude_err, claude_stale,
+             claude_fresh and not manual_network),
+            ("agy", agy, agy_err, agy_stale,
+             agy_fresh and not manual_network),
         ),
         skip_network=skip_network,
     )

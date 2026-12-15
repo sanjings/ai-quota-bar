@@ -1588,18 +1588,37 @@ def resolve(enabled, fetcher, cached, fresh):
 
 
 def skipped_result(cached, *errors):
-    """手动防连点命中时跳过远程请求：优先保留成功缓存，其次上次错误提示。
+    """手动防连点命中时跳过远程请求：优先保留成功缓存，并保留上次错误提示。
 
+    若既有成功缓存又存在上次错误（如上一次手动刷新超时降级），必须继续返回
+    stale=True 与错误文本，避免连点把「数据为缓存值（刷新失败）」洗白成正常。
     返回 (data, error, stale, drop)，与 resolve_guarded / resolve 一致。
     """
+    first_error = None
+    for error in errors:
+        if error:
+            first_error = str(error)
+            break
     if isinstance(cached, dict) and not cached.get("error"):
+        if first_error:
+            return cached, first_error, True, False
         return cached, None, False, False
     if isinstance(cached, dict) and cached.get("error"):
         return None, cached["error"], False, False
-    for error in errors:
-        if error:
-            return None, str(error), False, False
+    if first_error:
+        return None, first_error, False, False
     return None, None, False, False
+
+
+def update_last_errors(last_errors, entries, skip_network=False):
+    """更新持久化错误映射：防连点跳过时不修改；仅真实取数成功（无 err 且非 stale）才清除。"""
+    if skip_network:
+        return
+    for key, data, err, stale in entries:
+        if err:
+            last_errors[key] = err
+        elif not stale and data is not None and not data.get("error"):
+            last_errors.pop(key, None)
 
 
 def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
@@ -3138,6 +3157,56 @@ def _expect_guardrails(expect):
         last_error="上次超时", now=1002.0)
     expect(skip_calls["n"] == 0 and data is None and err == "上次超时",
            "防连点无缓存时应回显持久化的上次错误")
+
+    # 过期缓存 -> 第 1 次 --manual 超时 stale=True -> 2 秒内再点 --manual 仍保持 stale=True 与失败提示
+    timeout_calls = {"n": 0}
+
+    def timeout_then_ok_fetcher():
+        timeout_calls["n"] += 1
+        if timeout_calls["n"] == 1:
+            raise RuntimeError("请求超时")
+        return {"ts": 1015.0, "credId": cid_a, "modelsPct": 55.0}
+
+    stale_state = {}
+    stale_last_errors = {}
+    expired_cached = {"ts": 100.0, "credId": cid_a, "modelsPct": 12.0}
+    manual_1, skip_1 = network_manual_skip(True, stale_state, 1000.0)
+    expect(manual_1 is True and skip_1 is False, "首次手动不应被节流")
+    data1, err1, stale1, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_1, skip_fetch=skip_1,
+        last_error=stale_last_errors.get("cursor"), now=1000.0)
+    stale_state["manualTs"] = 1000.0
+    update_last_errors(
+        stale_last_errors, [("cursor", data1, err1, stale1)], skip_network=skip_1)
+    expect(timeout_calls["n"] == 1 and data1 == expired_cached
+           and stale1 is True and err1 == "请求超时"
+           and stale_last_errors.get("cursor") == "请求超时",
+           "首次手动超时应降级为 stale=True 并持久化 lastErrors")
+
+    manual_2, skip_2 = network_manual_skip(True, stale_state, 1002.0)
+    expect(manual_2 is False and skip_2 is True, "2 秒内连点应命中防连点")
+    data2, err2, stale2, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_2, skip_fetch=skip_2,
+        last_error=stale_last_errors.get("cursor"), now=1002.0)
+    update_last_errors(
+        stale_last_errors, [("cursor", data2, err2, stale2)], skip_network=skip_2)
+    expect(timeout_calls["n"] == 1 and data2 == expired_cached
+           and stale2 is True and err2 == "请求超时"
+           and stale_last_errors.get("cursor") == "请求超时",
+           "防连点回显缓存时不得丢失 stale=True 与上次错误：%r %r %r" % (stale2, err2, stale_last_errors))
+
+    manual_3, skip_3 = network_manual_skip(True, stale_state, 1015.0)
+    data3, err3, stale3, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_3, skip_fetch=skip_3,
+        last_error=stale_last_errors.get("cursor"), now=1015.0)
+    update_last_errors(
+        stale_last_errors, [("cursor", data3, err3, stale3)], skip_network=skip_3)
+    expect(timeout_calls["n"] == 2 and data3["modelsPct"] == 55.0
+           and stale3 is False and err3 is None and "cursor" not in stale_last_errors,
+           "满 10 秒真实取数成功后应清除 lastErrors")
     # ChatGPT 手动时始终 fresh=False，本地重扫不受节流影响
     codex_calls = {"n": 0}
 
@@ -3857,16 +3926,17 @@ def main():
             state.pop(key, None)
         elif data is not None and not data.get("error"):
             state[key] = data
-    # 记住上一次取数错误，供 10 秒防连点跳过时回显；成功取数后清除。
-    for key, data, err in (
-            ("cursor", cursor, cursor_err),
-            ("deepseek", deepseek, deepseek_err),
-            ("claude", claude, claude_err),
-            ("agy", agy, agy_err)):
-        if data is not None and not data.get("error"):
-            last_errors.pop(key, None)
-        elif err:
-            last_errors[key] = err
+    # 记住上一次取数错误，供 10 秒防连点跳过时回显；防连点跳过时不修改，仅真实取数成功后清除。
+    update_last_errors(
+        last_errors,
+        (
+            ("cursor", cursor, cursor_err, cursor_stale),
+            ("deepseek", deepseek, deepseek_err, deepseek_stale),
+            ("claude", claude, claude_err, claude_stale),
+            ("agy", agy, agy_err, agy_stale),
+        ),
+        skip_network=skip_network,
+    )
     if last_errors:
         state["lastErrors"] = last_errors
     else:

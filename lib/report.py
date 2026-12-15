@@ -1583,13 +1583,37 @@ def skipped_result(cached, *errors):
     return None, None, False, False
 
 
+def read_last_error(raw_entry, current_cid=None):
+    """读取 lastErrors 里的错误文本。若绑定了 credId，仅在仍为同一凭据时生效。"""
+    if isinstance(raw_entry, dict):
+        msg = raw_entry.get("error")
+        if not msg:
+            return None
+        if "credId" in raw_entry and raw_entry.get("credId") != current_cid:
+            return None
+        return str(msg)
+    if isinstance(raw_entry, str) and raw_entry:
+        return raw_entry
+    return None
+
+
 def update_last_errors(last_errors, entries, skip_network=False):
     """更新持久化错误映射：防连点跳过与 TTL 缓存命中均不修改；仅真实取数成功才清除。"""
     if skip_network:
         return
-    for key, data, err, stale, cache_hit in entries:
+    for entry in entries:
+        if len(entry) == 6:
+            key, data, err, stale, cache_hit, cred_id = entry
+            has_cred_id = True
+        else:
+            key, data, err, stale, cache_hit = entry
+            cred_id = None
+            has_cred_id = False
         if err:
-            last_errors[key] = err
+            if has_cred_id:
+                last_errors[key] = {"error": str(err), "credId": cred_id}
+            else:
+                last_errors[key] = err
         elif not cache_hit and not stale and data is not None and not data.get("error"):
             last_errors.pop(key, None)
 
@@ -1621,12 +1645,23 @@ def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
     backoff = _read_backoff(state, key)
 
     if skip_fetch:
-        # 防连点：不碰熔断/退避状态，也不发请求，只回显已有结果。
+        # 防连点：不碰熔断/退避状态，也不发请求，只回显同凭据的已有结果。
+        effective_cached_error = None
+        if isinstance(cached, dict) and cached.get("error"):
+            cached_cid = cached.get("credId")
+            if not cached_cid or cached_cid == current_cid:
+                effective_cached_error = cached.get("error")
+        effective_last_error = read_last_error(last_error, current_cid=current_cid)
+        effective_circuit_error = (
+            circuit["error"]
+            if circuit and current_cid is not None and circuit.get("credId") == current_cid
+            else None
+        )
         return skipped_result(
             fallback_cached,
-            cached.get("error") if cached else None,
-            last_error,
-            circuit["error"] if circuit else None,
+            effective_cached_error,
+            effective_last_error,
+            effective_circuit_error,
             backoff["error"] if backoff else None)
 
     if circuit is not None:
@@ -1754,11 +1789,63 @@ def short_reason(text):
     return text.strip() or "不可用"
 
 
+def credential_status_entry(service, has_cred=None, err=None, data=None,
+                            circuit=None, current_cid=None):
+    """归类单数据源凭据状态：missing（未配置）/ invalid（鉴权失效 401·403）/ configured（正常或网络临时异常）。"""
+    if has_cred is False:
+        status = "missing"
+    else:
+        msg = err or ((data or {}).get("error") if isinstance(data, dict) else None) or ""
+        if "未配置" in msg or "密钥为空" in msg:
+            status = "missing"
+        elif (
+            circuit is not None
+            and circuit.get("status") in (401, 403)
+            and (current_cid is None or circuit.get("credId") == current_cid)
+        ):
+            status = "invalid"
+        elif any(token in msg for token in ("401", "403", "密钥已失效", "token 已失效", "已过期")):
+            status = "invalid"
+        else:
+            status = "configured"
+    return {"status": status, "service": service}
+
+
+def build_credential_states(cfg, cursor=None, cursor_err=None,
+                            deepseek=None, deepseek_err=None,
+                            claude=None, claude_err=None,
+                            cred_ids=None, state=None):
+    """按数据源输出显式凭据状态，与是否勾选「详情」无关。"""
+    cred_ids = cred_ids or {}
+    ds_service = cfg["deepseek"]["keychainService"]
+    cl_service = claude_service_name(cfg)
+    specs = (
+        ("claude", cl_service, claude_err, claude),
+        ("cursor", CURSOR_TOKEN_SERVICE, cursor_err, cursor),
+        ("deepseek", ds_service, deepseek_err, deepseek),
+    )
+    out = {}
+    for key, service, err, data in specs:
+        has_cred = (cred_ids[key] is not None) if key in cred_ids else None
+        current_cid = cred_ids.get(key)
+        circuit = _read_circuit(state, key) if state is not None else None
+        out[key] = credential_status_entry(
+            service,
+            has_cred=has_cred,
+            err=err,
+            data=data,
+            circuit=circuit,
+            current_cid=current_cid,
+        )
+    return out
+
+
 def build_payload(cfg, cursor, cursor_err, cursor_stale,
                   deepseek, deepseek_err, deepseek_stale,
                   codex, codex_err, codex_stale,
                   claude=None, claude_err=None, claude_stale=False,
-                  agy=None, agy_err=None, agy_stale=False):
+                  agy=None, agy_err=None, agy_stale=False,
+                  credentials=None):
     """结构化输出：菜单栏多列、下拉菜单结构，均由原生 App 按本格式渲染。"""
     warn = float(cfg["thresholds"]["warn"])
     danger = float(cfg["thresholds"]["danger"])
@@ -2044,8 +2131,6 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                         "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                                  countdown(resets_at * 1000,
                                                            with_minutes=False))))
-            menu.append(item("\t更换密钥", action="configure-claude-key",
-                             service=claude_service, tabs=[LABEL_TAB]))
         else:
             shown_err = claude_err or (claude or {}).get("error")
             if shown_err or isinstance(claude, dict):
@@ -2160,15 +2245,22 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 service=cfg["deepseek"]["keychainService"]))
         else:
             symbol = currency_symbol(deepseek.get("currency"))
-            amount_tone = "danger" if (ds_low or ds_unavailable) else "ok"
-            # 名称保持标题色。低余额或已不可用时，主数字改为危险色。
+            if ds_unavailable:
+                amount_tone = "danger"
+                label_tone = "danger"
+            elif ds_low:
+                amount_tone = "warn"
+                label_tone = "warn"
+            else:
+                amount_tone = "ok"
+                label_tone = "label"
+            # 名称保持标题色。仅低于阈值时标预警色，官方 is_available=false 时标危险色。
             menu.append({
                 "kind": "item",
                 "style": "title",
                 "segments": [
                     {"text": "DeepSeek", "tone": "title", "emphasis": "semibold"},
-                    {"text": "  余额",
-                     "tone": "danger" if (ds_low or ds_unavailable) else "label"},
+                    {"text": "  余额", "tone": label_tone},
                     {"text": "  %s%s" % (symbol, deepseek.get("total") or "--"),
                      "tone": amount_tone, "emphasis": "semibold", "tabular": True},
                 ],
@@ -2177,13 +2269,11 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 symbol, deepseek.get("granted") or "0",
                 symbol, deepseek.get("toppedUp") or "0")))
             if ds_unavailable:
-                # 官方 is_available=false：余额已不足以发起请求，比"低于阈值"更严重
+                # 官方 is_available=false：余额已不足以发起请求，按需浮现单一救火项
                 menu.append(note("\t余额不足，已无法发起请求", tone="danger"))
-            menu.append(item("\t去充值",
-                             href="https://platform.deepseek.com/top_up",
-                             tabs=[LABEL_TAB]))
-            menu.append(item("\t更换密钥", action="configure-deepseek-key",
-                             service=cfg["deepseek"]["keychainService"], tabs=[LABEL_TAB]))
+                menu.append(item("\t去充值 ↗",
+                                 href="https://platform.deepseek.com/top_up",
+                                 tabs=[LABEL_TAB]))
 
     menu = []
     for key in order:
@@ -2238,6 +2328,14 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     except Exception:
         alert_list = []
 
+    if credentials is None:
+        credentials = build_credential_states(
+            cfg,
+            cursor=cursor, cursor_err=cursor_err,
+            deepseek=deepseek, deepseek_err=deepseek_err,
+            claude=claude, claude_err=claude_err,
+        )
+
     return {
         "updatedAtEpoch": time.time(),
         "stale": stale,
@@ -2246,6 +2344,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         "sourceOrder": order,
         "notificationsEnabled": notify_on,
         "alerts": alert_list,
+        "credentials": credentials,
     }
 
 
@@ -2417,9 +2516,9 @@ def _expect_menu_detail(expect):
 
     balance = rows("DeepSeek")[0]
     expect(balance["segments"][0]["tone"] == "title", "DeepSeek 名称是标题")
-    expect(balance["segments"][-1]["tone"] == "danger"
+    expect(balance["segments"][-1]["tone"] == "warn"
            and balance["segments"][-1]["emphasis"] == "semibold",
-           "低于阈值的余额数字用危险色，并且是主指标")
+           "仅低于阈值且 available=True 时，余额数字用预警色，并且是主指标")
     expect(any("赠金余额" in _menu_text(entry) and entry.get("tone") == "secondary"
                for entry in menu), "赠金拆分还在，作为次要说明")
 
@@ -2430,10 +2529,12 @@ def _expect_menu_detail(expect):
     expect(any(entry.get("refresh") for entry in clicks), "手动刷新还在")
     expect(any(entry.get("action") == "configure-cursor-token" for entry in clicks),
            "更换 token 还在")
-    expect(any(entry.get("href") == "https://platform.deepseek.com/top_up" for entry in clicks),
-           "去充值还在")
-    expect(any(entry.get("action") == "configure-claude-key" for entry in clicks),
-           "更换 Claude 密钥还在")
+    expect(all(entry.get("href") != "https://platform.deepseek.com/top_up" for entry in clicks),
+           "正常态主菜单不再常驻去充值")
+    expect(all(entry.get("action") != "configure-deepseek-key" for entry in clicks),
+           "正常态主菜单不再常驻更换 DeepSeek 密钥")
+    expect(all(entry.get("action") != "configure-claude-key" for entry in clicks),
+           "正常态主菜单不再常驻更换 Claude 密钥")
     expect(all("progress" not in entry for entry in clicks),
            "可点行不挂进度，避免自绘把点击吃掉")
     refresh = next(entry for entry in clicks if entry.get("refresh"))
@@ -2689,6 +2790,63 @@ def _expect_empty_states(expect):
         err_rows[1], "配置 DeepSeek 密钥", "configure-deepseek-key",
         service=cfg["deepseek"]["keychainService"]),
            "DeepSeek 配置入口不对：%r" % (err_rows[1],))
+
+    ds_low_payload = build_payload(
+        cfg, cursor, None, False,
+        {"total": "5.00", "granted": "0.00", "toppedUp": "5.00", "currency": "CNY", "available": True},
+        None, False, codex, None, False, claude, None, False, agy, None, False)
+    ds_low_rows = section(ds_low_payload, 4)
+    expect(ds_low_rows[0]["segments"][2]["tone"] == "warn",
+           "仅低于阈值且 is_available=true 时，余额数字应为 warn 色：%r" % (ds_low_rows[0],))
+    expect(all(entry.get("href") != "https://platform.deepseek.com/top_up" for entry in ds_low_rows)
+           and all(entry.get("action") != "configure-deepseek-key" for entry in ds_low_rows),
+           "仅低于阈值时不应在主菜单常驻去充值或更换密钥：%r" % (ds_low_rows,))
+
+    ds_unavail_payload = build_payload(
+        cfg, cursor, None, False,
+        {"total": "0.00", "granted": "0.00", "toppedUp": "0.00", "currency": "CNY", "available": False},
+        None, False, codex, None, False, claude, None, False, agy, None, False)
+    ds_unavail_rows = section(ds_unavail_payload, 4)
+    expect(ds_unavail_rows[0]["segments"][2]["tone"] == "danger",
+           "is_available=false 时余额数字应为 danger 色：%r" % (ds_unavail_rows[0],))
+    expect(any("余额不足，已无法发起请求" in _menu_text(entry) and entry.get("tone") == "danger"
+               for entry in ds_unavail_rows),
+           "is_available=false 时应保留红字阻断说明：%r" % (ds_unavail_rows,))
+    expect(any(entry.get("href") == "https://platform.deepseek.com/top_up"
+               and "去充值 ↗" in _menu_text(entry)
+               for entry in ds_unavail_rows),
+           "is_available=false 时应按需浮现去充值 ↗：%r" % (ds_unavail_rows,))
+    expect(all(entry.get("action") != "configure-deepseek-key" for entry in ds_unavail_rows),
+           "is_available=false 时也不应常驻更换密钥：%r" % (ds_unavail_rows,))
+
+    # 显式凭据状态：不依赖菜单/详情勾选，且普通网络超时不误判为已失效
+    hidden_cfg = json.loads(json.dumps(cfg))
+    hidden_sources = hidden_cfg["display"].setdefault("sources", {})
+    for src in ("claude", "cursor", "deepseek"):
+        hidden_sources[src] = {"menu": False, "detail": False}
+    hidden_cfg["deepseek"]["keychainService"] = "ds-custom"
+    hidden_cfg["claude"] = {"keychainService": "cl-custom"}
+    cred_state = {"guardrails": {"claude": {"circuit": {"status": 401, "credId": "cid-cl", "error": "HTTP 401"}}}}
+    explicit_creds = build_credential_states(
+        hidden_cfg,
+        cursor=None, cursor_err="请求超时",
+        deepseek=None, deepseek_err=None,
+        claude=None, claude_err=None,
+        cred_ids={"claude": "cid-cl", "cursor": "cid-cu", "deepseek": None},
+        state=cred_state,
+    )
+    cred_payload = build_payload(
+        hidden_cfg, None, "请求超时", False, None, None, False,
+        codex, None, False, None, None, False, agy, None, False,
+        credentials=explicit_creds,
+    )
+    creds_out = cred_payload["credentials"]
+    expect(creds_out["claude"] == {"status": "invalid", "service": "cl-custom"},
+           "Claude 401 熔断且关闭详情时仍应标为 invalid：%r" % (creds_out["claude"],))
+    expect(creds_out["cursor"] == {"status": "configured", "service": CURSOR_TOKEN_SERVICE},
+           "Cursor 普通网络超时应保持 configured：%r" % (creds_out["cursor"],))
+    expect(creds_out["deepseek"] == {"status": "missing", "service": "ds-custom"},
+           "DeepSeek 缺凭据且关闭详情时仍应标为 missing：%r" % (creds_out["deepseek"],))
 
     for agy_err in ("未安装", "未登录"):
         agy_fail = build_payload(
@@ -3248,6 +3406,48 @@ def _expect_guardrails(expect):
     expect(ttl_edge_calls["n"] == 2 and d3["modelsPct"] == 66.0
            and st3 is False and e3 is None and "cursor" not in ttl_edge_errors,
            "满 10 秒真实取数成功后应清除 lastErrors")
+
+    # 旧凭据 401 写入 lastErrors -> 更换新凭据/服务名 -> 2 秒内手动刷新命中防连点 -> credentials 不得误标 invalid
+    cid_b = "cred-b-hash"
+    rotate_state = {}
+    rotate_errors = {}
+
+    def claude_401_old():
+        raise CredentialError("Claude 密钥已失效（HTTP 401）", status=401)
+
+    rm1, rs1 = network_manual_skip(True, rotate_state, 2000.0)
+    rd1, re1, rst1, _ = resolve_guarded(
+        "claude", True, claude_401_old, None, False, rotate_state,
+        current_cid=cid_a, manual=rm1, skip_fetch=rs1,
+        last_error=rotate_errors.get("claude"), now=2000.0)
+    rotate_state["manualTs"] = 2000.0
+    update_last_errors(
+        rotate_errors,
+        [("claude", rd1, re1, rst1, False, cid_a)],
+        skip_network=rs1)
+    expect(rotate_errors.get("claude") == {"error": "Claude 密钥已失效（HTTP 401）", "credId": cid_a},
+           "lastErrors 应绑定对应凭据指纹 credId：%r" % (rotate_errors.get("claude"),))
+
+    rm2, rs2 = network_manual_skip(True, rotate_state, 2002.0)
+    expect(rm2 is False and rs2 is True, "2 秒内手动刷新应命中防连点")
+    rd2, re2, rst2, _ = resolve_guarded(
+        "claude", True, claude_401_old, None, False, rotate_state,
+        current_cid=cid_b, manual=rm2, skip_fetch=rs2,
+        last_error=rotate_errors.get("claude"), now=2002.0)
+    expect(rd2 is None and re2 is None and rst2 is False,
+           "更换新凭据后 2 秒内防连点不得回显旧凭据 401：%r %r" % (rd2, re2))
+    rotate_creds = build_credential_states(
+        DEFAULT_CONFIG,
+        claude=rd2, claude_err=re2,
+        cred_ids={"claude": cid_b, "cursor": cid_b, "deepseek": cid_b},
+        state=rotate_state,
+    )
+    expect(rotate_creds["claude"]["status"] == "configured",
+           "新凭据在防连点期间不得被旧 401 误标为 invalid：%r" % (rotate_creds["claude"],))
+    expect(read_last_error("旧字符串错误", current_cid=cid_b) == "旧字符串错误"
+           and read_last_error({"error": "HTTP 401", "credId": cid_a}, current_cid=cid_a) == "HTTP 401"
+           and read_last_error({"error": "HTTP 401", "credId": cid_a}, current_cid=cid_b) is None,
+           "read_last_error 应兼容旧字符串格式并隔离不同 credId")
     # ChatGPT 手动时始终 fresh=False，本地重扫不受节流影响
     codex_calls = {"n": 0}
 
@@ -3886,12 +4086,16 @@ def main():
         menu, detail = source_places(cfg, key, default)
         return menu or detail
 
+    cred_snapshot = {
+        key: provider_cred_id(key)
+        for key in ("claude", "cursor", "deepseek")
+    }
     cursor_on = active("cursor")
     cursor_fresh = is_fresh("cursor") if cursor_on else False
     cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
         "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
         cursor_fresh,
-        state, current_cid=provider_cred_id("cursor") if cursor_on else None,
+        state, current_cid=cred_snapshot["cursor"] if cursor_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("cursor"), now=now)
     deepseek_on = active("deepseek")
@@ -3901,7 +4105,7 @@ def main():
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
         cached_entry("deepseek"),
         deepseek_fresh,
-        state, current_cid=provider_cred_id("deepseek") if deepseek_on else None,
+        state, current_cid=cred_snapshot["deepseek"] if deepseek_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("deepseek"), now=now)
     claude_on = active("claude")
@@ -3911,7 +4115,7 @@ def main():
         lambda: fetch_claude(claude_service_name(cfg)),
         cached_entry("claude"),
         claude_fresh,
-        state, current_cid=provider_cred_id("claude") if claude_on else None,
+        state, current_cid=cred_snapshot["claude"] if claude_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("claude"), now=now)
     # ChatGPT 读本地文件，手动刷新每次都要重扫，不受 TTL 与防连点限制。
@@ -3968,11 +4172,11 @@ def main():
         last_errors,
         (
             ("cursor", cursor, cursor_err, cursor_stale,
-             cursor_fresh and not manual_network),
+             cursor_fresh and not manual_network, cred_snapshot["cursor"]),
             ("deepseek", deepseek, deepseek_err, deepseek_stale,
-             deepseek_fresh and not manual_network),
+             deepseek_fresh and not manual_network, cred_snapshot["deepseek"]),
             ("claude", claude, claude_err, claude_stale,
-             claude_fresh and not manual_network),
+             claude_fresh and not manual_network, cred_snapshot["claude"]),
             ("agy", agy, agy_err, agy_stale,
              agy_fresh and not manual_network),
         ),
@@ -3985,11 +4189,20 @@ def main():
     state.pop("ts", None)
     save_state(state)
 
+    credentials = build_credential_states(
+        cfg,
+        cursor=cursor, cursor_err=cursor_err,
+        deepseek=deepseek, deepseek_err=deepseek_err,
+        claude=claude, claude_err=claude_err,
+        cred_ids=cred_snapshot,
+        state=state,
+    )
     payload = build_payload(cfg, cursor, cursor_err, cursor_stale,
                             deepseek, deepseek_err, deepseek_stale,
                             codex, codex_err, codex_stale,
                             claude, claude_err, claude_stale,
-                            agy, agy_err, agy_stale)
+                            agy, agy_err, agy_stale,
+                            credentials=credentials)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 

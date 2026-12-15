@@ -90,6 +90,17 @@ extension SettingsFormLayout {
             || credSection.rows != [.credential(.claude), .credential(.cursor), .credential(.deepseek), .credentialHelp] {
             throw SettingsFormLayoutTestFailure(description: "「凭据与充值」行顺序或位置不对：\(credSection)")
         }
+        if CredentialKind.claude.defaultService != "claude-session-key"
+            || CredentialKind.cursor.defaultService != "cursor-access-token"
+            || CredentialKind.deepseek.defaultService != "deepseek-api-key" {
+            throw SettingsFormLayoutTestFailure(description: "凭据默认钥匙串服务名不对")
+        }
+        if CredentialStatus(wireValue: "configured") != .configured
+            || CredentialStatus(wireValue: "missing") != .missing
+            || CredentialStatus(wireValue: "invalid") != .invalid
+            || CredentialStatus(wireValue: "other") != nil {
+            throw SettingsFormLayoutTestFailure(description: "凭据状态 wireValue 解析不对")
+        }
         if CredentialStatus.configured.badgeText != "已配置"
             || CredentialStatus.missing.badgeText != "未配置"
             || CredentialStatus.invalid.badgeText != "已失效" {

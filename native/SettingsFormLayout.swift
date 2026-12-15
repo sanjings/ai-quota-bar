@@ -87,12 +87,29 @@ enum SettingsFormLayout {
             case .deepseek: return "DeepSeek"
             }
         }
+
+        var defaultService: String {
+            switch self {
+            case .claude: return "claude-session-key"
+            case .cursor: return "cursor-access-token"
+            case .deepseek: return "deepseek-api-key"
+            }
+        }
     }
 
     enum CredentialStatus: Equatable {
         case configured
         case missing
         case invalid
+
+        init?(wireValue: String) {
+            switch wireValue {
+            case "configured": self = .configured
+            case "missing": self = .missing
+            case "invalid": self = .invalid
+            default: return nil
+            }
+        }
 
         var badgeText: String {
             switch self {

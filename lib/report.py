@@ -1754,11 +1754,63 @@ def short_reason(text):
     return text.strip() or "不可用"
 
 
+def credential_status_entry(service, has_cred=None, err=None, data=None,
+                            circuit=None, current_cid=None):
+    """归类单数据源凭据状态：missing（未配置）/ invalid（鉴权失效 401·403）/ configured（正常或网络临时异常）。"""
+    if has_cred is False:
+        status = "missing"
+    else:
+        msg = err or ((data or {}).get("error") if isinstance(data, dict) else None) or ""
+        if "未配置" in msg or "密钥为空" in msg:
+            status = "missing"
+        elif (
+            circuit is not None
+            and circuit.get("status") in (401, 403)
+            and (current_cid is None or circuit.get("credId") == current_cid)
+        ):
+            status = "invalid"
+        elif any(token in msg for token in ("401", "403", "密钥已失效", "token 已失效", "已过期")):
+            status = "invalid"
+        else:
+            status = "configured"
+    return {"status": status, "service": service}
+
+
+def build_credential_states(cfg, cursor=None, cursor_err=None,
+                            deepseek=None, deepseek_err=None,
+                            claude=None, claude_err=None,
+                            cred_ids=None, state=None):
+    """按数据源输出显式凭据状态，与是否勾选「详情」无关。"""
+    cred_ids = cred_ids or {}
+    ds_service = cfg["deepseek"]["keychainService"]
+    cl_service = claude_service_name(cfg)
+    specs = (
+        ("claude", cl_service, claude_err, claude),
+        ("cursor", CURSOR_TOKEN_SERVICE, cursor_err, cursor),
+        ("deepseek", ds_service, deepseek_err, deepseek),
+    )
+    out = {}
+    for key, service, err, data in specs:
+        has_cred = (cred_ids[key] is not None) if key in cred_ids else None
+        current_cid = cred_ids.get(key)
+        circuit = _read_circuit(state, key) if state is not None else None
+        out[key] = credential_status_entry(
+            service,
+            has_cred=has_cred,
+            err=err,
+            data=data,
+            circuit=circuit,
+            current_cid=current_cid,
+        )
+    return out
+
+
 def build_payload(cfg, cursor, cursor_err, cursor_stale,
                   deepseek, deepseek_err, deepseek_stale,
                   codex, codex_err, codex_stale,
                   claude=None, claude_err=None, claude_stale=False,
-                  agy=None, agy_err=None, agy_stale=False):
+                  agy=None, agy_err=None, agy_stale=False,
+                  credentials=None):
     """结构化输出：菜单栏多列、下拉菜单结构，均由原生 App 按本格式渲染。"""
     warn = float(cfg["thresholds"]["warn"])
     danger = float(cfg["thresholds"]["danger"])
@@ -2241,6 +2293,14 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     except Exception:
         alert_list = []
 
+    if credentials is None:
+        credentials = build_credential_states(
+            cfg,
+            cursor=cursor, cursor_err=cursor_err,
+            deepseek=deepseek, deepseek_err=deepseek_err,
+            claude=claude, claude_err=claude_err,
+        )
+
     return {
         "updatedAtEpoch": time.time(),
         "stale": stale,
@@ -2249,6 +2309,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         "sourceOrder": order,
         "notificationsEnabled": notify_on,
         "alerts": alert_list,
+        "credentials": credentials,
     }
 
 
@@ -2722,6 +2783,35 @@ def _expect_empty_states(expect):
            "is_available=false 时应按需浮现去充值 ↗：%r" % (ds_unavail_rows,))
     expect(all(entry.get("action") != "configure-deepseek-key" for entry in ds_unavail_rows),
            "is_available=false 时也不应常驻更换密钥：%r" % (ds_unavail_rows,))
+
+    # 显式凭据状态：不依赖菜单/详情勾选，且普通网络超时不误判为已失效
+    hidden_cfg = json.loads(json.dumps(cfg))
+    hidden_sources = hidden_cfg["display"].setdefault("sources", {})
+    for src in ("claude", "cursor", "deepseek"):
+        hidden_sources[src] = {"menu": False, "detail": False}
+    hidden_cfg["deepseek"]["keychainService"] = "ds-custom"
+    hidden_cfg["claude"] = {"keychainService": "cl-custom"}
+    cred_state = {"guardrails": {"claude": {"circuit": {"status": 401, "credId": "cid-cl", "error": "HTTP 401"}}}}
+    explicit_creds = build_credential_states(
+        hidden_cfg,
+        cursor=None, cursor_err="请求超时",
+        deepseek=None, deepseek_err=None,
+        claude=None, claude_err=None,
+        cred_ids={"claude": "cid-cl", "cursor": "cid-cu", "deepseek": None},
+        state=cred_state,
+    )
+    cred_payload = build_payload(
+        hidden_cfg, None, "请求超时", False, None, None, False,
+        codex, None, False, None, None, False, agy, None, False,
+        credentials=explicit_creds,
+    )
+    creds_out = cred_payload["credentials"]
+    expect(creds_out["claude"] == {"status": "invalid", "service": "cl-custom"},
+           "Claude 401 熔断且关闭详情时仍应标为 invalid：%r" % (creds_out["claude"],))
+    expect(creds_out["cursor"] == {"status": "configured", "service": CURSOR_TOKEN_SERVICE},
+           "Cursor 普通网络超时应保持 configured：%r" % (creds_out["cursor"],))
+    expect(creds_out["deepseek"] == {"status": "missing", "service": "ds-custom"},
+           "DeepSeek 缺凭据且关闭详情时仍应标为 missing：%r" % (creds_out["deepseek"],))
 
     for agy_err in ("未安装", "未登录"):
         agy_fail = build_payload(
@@ -4018,11 +4108,24 @@ def main():
     state.pop("ts", None)
     save_state(state)
 
+    cred_snapshot = {
+        key: provider_cred_id(key)
+        for key in ("claude", "cursor", "deepseek")
+    }
+    credentials = build_credential_states(
+        cfg,
+        cursor=cursor, cursor_err=cursor_err,
+        deepseek=deepseek, deepseek_err=deepseek_err,
+        claude=claude, claude_err=claude_err,
+        cred_ids=cred_snapshot,
+        state=state,
+    )
     payload = build_payload(cfg, cursor, cursor_err, cursor_stale,
                             deepseek, deepseek_err, deepseek_stale,
                             codex, codex_err, codex_stale,
                             claude, claude_err, claude_stale,
-                            agy, agy_err, agy_stale)
+                            agy, agy_err, agy_stale,
+                            credentials=credentials)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 

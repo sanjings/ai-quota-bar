@@ -19,6 +19,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var advancedDisclosure: NSButton?
     private var sourceOrderList: SourceOrderListView?
     private var credentialRows: [SettingsFormLayout.CredentialKind: CredentialSettingsRow] = [:]
+    private var activeDeepSeekService = SettingsFormLayout.CredentialKind.deepseek.defaultService
+    private var activeClaudeService = SettingsFormLayout.CredentialKind.claude.defaultService
     private var didScrollToStart = false
     private static var shared: SettingsWindowController?
 
@@ -99,6 +101,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         do {
             let root = try ConfigStore.load(from: configPath)
             let form = ConfigStore.Form.read(from: root)
+            activeDeepSeekService = form.keychainService
+            activeClaudeService = form.claudeKeychainService
             let controls = SettingsControls(
                 form: form,
                 target: self,
@@ -228,6 +232,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         } else {
             controls.status.stringValue = "已保存，下一轮刷新生效。"
         }
+        activeDeepSeekService = service
+        activeClaudeService = claudeService
+        credentialRows[.deepseek]?.update(status: credentialStatus(.deepseek, activeDeepSeekService))
+        credentialRows[.claude]?.update(status: credentialStatus(.claude, activeClaudeService))
         onSaved()
         return (true, fetchClamped)
     }
@@ -327,14 +335,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         case .source(let source):
             return sourceRow(source, menu: controls.menuButton(source), detail: controls.detailButton(source))
         case .credential(let kind):
-            let service = serviceName(for: kind, controls: controls)
+            let service = activeService(for: kind)
             let row = CredentialSettingsRow(
                 kind: kind,
                 status: credentialStatus(kind, service),
                 onConfigure: { [weak self] in
-                    guard let self, let controls = self.controls else { return }
-                    let activeService = self.serviceName(for: kind, controls: controls)
-                    self.onConfigureCredential(kind, activeService) { [weak self] succeeded in
+                    guard let self else { return }
+                    let currentService = self.activeService(for: kind)
+                    self.onConfigureCredential(kind, currentService) { [weak self] succeeded in
                         guard succeeded else { return }
                         self?.credentialRows[kind]?.update(status: .configured)
                     }
@@ -385,16 +393,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func serviceName(for kind: SettingsFormLayout.CredentialKind, controls: SettingsControls) -> String {
+    /// 返回当前已生效（已落盘 config）的钥匙串服务名，不读取「高级」里尚未保存的草稿输入。
+    private func activeService(for kind: SettingsFormLayout.CredentialKind) -> String {
         switch kind {
         case .claude:
-            let trimmed = controls.claudeService.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "claude-session-key" : trimmed
+            return activeClaudeService
         case .cursor:
-            return "cursor-session-token"
+            return SettingsFormLayout.CredentialKind.cursor.defaultService
         case .deepseek:
-            let trimmed = controls.service.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "deepseek-api-key" : trimmed
+            return activeDeepSeekService
         }
     }
 

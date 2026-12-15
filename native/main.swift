@@ -101,6 +101,11 @@ private struct MenuEntry: Decodable {
     let meter: Double?
 }
 
+private struct CredentialEntry: Decodable {
+    let status: String
+    let service: String
+}
+
 private struct Payload: Decodable {
     let stale: Bool
     let columns: [ColumnPayload]
@@ -109,9 +114,11 @@ private struct Payload: Decodable {
     let alerts: [QuotaAlert]
     /// 设置里的总开关。旧脚本没这个字段时按打开处理。
     let notificationsEnabled: Bool
+    /// 各数据源显式凭据状态（claude / cursor / deepseek），不依赖菜单详情开关。
+    let credentials: [String: CredentialEntry]?
 
     private enum CodingKeys: String, CodingKey {
-        case stale, columns, menu, alerts, notificationsEnabled
+        case stale, columns, menu, alerts, notificationsEnabled, credentials
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +136,7 @@ private struct Payload: Decodable {
         } else {
             notificationsEnabled = true
         }
+        credentials = try? container.decodeIfPresent([String: CredentialEntry].self, forKey: .credentials)
     }
 }
 
@@ -901,7 +909,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         token 等同登录凭证，只保存在本机 Keychain，约 2 个月后需更新。
         """,
         placeholder: "eyJ...（纯 token 或整行 authorization 都可以）",
-        service: "cursor-access-token",
+        service: SettingsFormLayout.CredentialKind.cursor.defaultService,
         verifyFlag: "--verify-cursor-token",
         noun: "token")
 
@@ -915,7 +923,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         建议用专用 Key，便于将来单独撤销。密钥不会过期。
         """,
         placeholder: "sk-...",
-        service: "deepseek-api-key",
+        service: SettingsFormLayout.CredentialKind.deepseek.defaultService,
         verifyFlag: "--verify-deepseek-key",
         noun: "密钥")
 
@@ -932,7 +940,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         这里显示的是订阅已用百分比，不是 Console 里的预付费余额。
         """,
         placeholder: "sk-ant-sid...",
-        service: "claude-session-key",
+        service: SettingsFormLayout.CredentialKind.claude.defaultService,
         verifyFlag: "--verify-claude-key",
         noun: "密钥")
 
@@ -957,24 +965,12 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         for kind: SettingsFormLayout.CredentialKind,
         service: String
     ) -> SettingsFormLayout.CredentialStatus {
-        guard hasKeychainItem(service: service) else { return .missing }
-        if let menu = payload?.menu {
-            let invalid: Bool
-            switch kind {
-            case .claude:
-                invalid = menu.contains { $0.action == "configure-claude-key" }
-            case .deepseek:
-                invalid = menu.contains { $0.action == "configure-deepseek-key" }
-            case .cursor:
-                invalid = menu.contains { entry in
-                    let text = (entry.title ?? "") + (entry.segments?.map(\.text).joined() ?? "")
-                    return (entry.action == "configure-cursor-token" && text.contains("Token 已过期"))
-                        || text.contains("Cursor 不可用")
-                }
-            }
-            if invalid { return .invalid }
+        if let entry = payload?.credentials?[kind.rawValue],
+           entry.service == service,
+           let parsed = SettingsFormLayout.CredentialStatus(wireValue: entry.status) {
+            return parsed
         }
-        return .configured
+        return hasKeychainItem(service: service) ? .configured : .missing
     }
 
     private func hasKeychainItem(service: String) -> Bool {

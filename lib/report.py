@@ -1048,19 +1048,25 @@ def _epoch_from_iso(ts):
 
 
 def newest_codex_limits(files):
-    """files 是 (mtime, path)，从新到旧。返回 (最新一份 rate_limits, 该行时间)。
+    """files 是 (mtime, path)，从新到旧。返回 (最新一份 rate_limits, 快照时间)。
 
     会话文件被续写时 mtime 会更新，里面的额度行可能还是旧的，
     不能见到第一个含额度的文件就停。文件的 mtime 不会早于它里面
     任何一行的写入时间；一旦 mtime 已经早于目前找到的额度时间，后面的更老。
 
-    第二项是该额度行的原始时间（epoch 秒），缺失或无法解析时退回文件
-    mtime——用于在详情里展示「基于 Codex 会话 · X 分钟前」。没有额度时返回
-    (None, None)。
+    选取顺序沿用原有记录新旧逻辑：带合法时间戳的记录优先于缺失时间戳的记录；
+    都缺时间戳时，同文件内以较晚读到的行为准，不同文件以文件 mtime 较新为准。
+    mtime 只在「最终选中的记录缺时间戳」时用于补齐快照时间，不参与选行，
+    否则同文件里先写的无时间戳旧行会被误判成最新。
+
+    第二项是该记录的原始时间（epoch 秒），缺失时退回其文件 mtime；
+    没有额度时返回 (None, None)。
     """
-    best_ts = None
-    best_epoch = None
+    best_epoch = None   # 选中记录的有效时间戳；缺失为 None
     best_rl = None
+    best_mtime = None   # 选中记录所在文件的 mtime（仅缺时间戳时用于排序/兜底）
+    best_order = None   # 同文件内后读到的行序号
+    order = 0
     for mtime, path in files:
         if best_epoch is not None and mtime < best_epoch:
             break
@@ -1076,18 +1082,37 @@ def newest_codex_limits(files):
                     limits = (obj.get("payload") or {}).get("rate_limits") or {}
                     if not (limits.get("primary")):
                         continue
+                    order += 1
                     ts = obj.get("timestamp") or ""
                     epoch = _epoch_from_iso(ts)
-                    # 兜底：时间戳缺失/无法解析时用文件 mtime，保证快照时间不丢。
-                    if epoch is None:
-                        epoch = mtime
-                    if best_epoch is None or epoch > best_epoch:
-                        best_ts = ts
-                        best_epoch = epoch
+                    if best_rl is None:
+                        take = True
+                    elif epoch is not None and best_epoch is not None:
+                        # 两条都有合法时间戳：取时间更晚的
+                        take = epoch > best_epoch
+                    elif epoch is not None:
+                        # 新记录有时间戳、旧的无：有时间戳的记录优先
+                        take = True
+                    elif best_epoch is not None:
+                        # 新记录无时间戳、旧的有：保留旧的
+                        take = False
+                    elif mtime != best_mtime:
+                        # 都缺时间戳且不同文件：文件 mtime 较新的优先
+                        take = mtime > best_mtime
+                    else:
+                        # 同文件都缺时间戳：较晚读到的行为准
+                        take = order > best_order
+                    if take:
                         best_rl = limits
+                        best_epoch = epoch
+                        best_mtime = mtime
+                        best_order = order
         except OSError:
             continue
-    return best_rl, best_epoch
+    if best_rl is None:
+        return None, None
+    snapshot = best_epoch if best_epoch is not None else best_mtime
+    return best_rl, snapshot
 
 
 def fetch_codex():
@@ -1340,33 +1365,6 @@ def fmt_clock(epoch):
     return datetime.fromtimestamp(epoch).strftime("%m/%d %H:%M")
 
 
-def relative_time(epoch, now=None):
-    """把过去的 epoch 秒数转成「刚刚 / X 分钟前 / X 小时前 / X 天前」。
-
-    epoch 缺失或非法时返回空串，由调用方决定是否显示。
-    用于 ChatGPT 详情说明数据来自本地 Codex 会话快照，而非实时接口。
-    """
-    if not epoch:
-        return ""
-    try:
-        epoch = float(epoch)
-    except (TypeError, ValueError):
-        return ""
-    now = time.time() if now is None else float(now)
-    delta = now - epoch
-    if delta < 0:
-        delta = 0
-    if delta < 60:
-        return "刚刚"
-    minutes = int(delta // 60)
-    if minutes < 60:
-        return "%d 分钟前" % minutes
-    hours = int(minutes // 60)
-    if hours < 24:
-        return "%d 小时前" % hours
-    return "%d 天前" % int(hours // 24)
-
-
 def countdown(ms_end, with_minutes=True):
     """距重置的剩余时长（纯时长，不含"重置"字样，上下文由调用方补）。
     with_minutes=False 时超 1 天只到小时（ChatGPT 合并行用，控制菜单宽度）；
@@ -1562,9 +1560,48 @@ def resolve(enabled, fetcher, cached, fresh):
         return None, str(exc), False, False
 
 
+def skipped_result(cached, *errors):
+    """手动防连点命中时跳过远程请求：优先保留成功缓存，并保留上次错误提示。
+
+    若既有成功缓存又存在上次错误（如上一次手动刷新超时降级），必须继续返回
+    stale=True 与错误文本，避免连点把「数据为缓存值（刷新失败）」洗白成正常。
+    返回 (data, error, stale, drop)，与 resolve_guarded / resolve 一致。
+    """
+    first_error = None
+    for error in errors:
+        if error:
+            first_error = str(error)
+            break
+    if isinstance(cached, dict) and not cached.get("error"):
+        if first_error:
+            return cached, first_error, True, False
+        return cached, None, False, False
+    if isinstance(cached, dict) and cached.get("error"):
+        return None, cached["error"], False, False
+    if first_error:
+        return None, first_error, False, False
+    return None, None, False, False
+
+
+def update_last_errors(last_errors, entries, skip_network=False):
+    """更新持久化错误映射：防连点跳过与 TTL 缓存命中均不修改；仅真实取数成功才清除。"""
+    if skip_network:
+        return
+    for key, data, err, stale, cache_hit in entries:
+        if err:
+            last_errors[key] = err
+        elif not cache_hit and not stale and data is not None and not data.get("error"):
+            last_errors.pop(key, None)
+
+
 def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
-                    current_cid=None, manual=False, now=None):
-    """网络数据源取数：带 401/403 同凭据熔断与 429 指数退避，并就地更新 state。"""
+                    current_cid=None, manual=False, now=None, skip_fetch=False,
+                    last_error=None):
+    """网络数据源取数：带 401/403 同凭据熔断与 429 指数退避，并就地更新 state。
+
+    skip_fetch=True 用于手动刷新命中 10 秒防连点：不发远程请求，直接返回
+    已有缓存或上次错误提示（last_error 为上一次持久化的错误）。
+    """
     if not enabled:
         return None, None, False, False
 
@@ -1582,6 +1619,15 @@ def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
 
     circuit = _read_circuit(state, key)
     backoff = _read_backoff(state, key)
+
+    if skip_fetch:
+        # 防连点：不碰熔断/退避状态，也不发请求，只回显已有结果。
+        return skipped_result(
+            fallback_cached,
+            cached.get("error") if cached else None,
+            last_error,
+            circuit["error"] if circuit else None,
+            backoff["error"] if backoff else None)
 
     if circuit is not None:
         if current_cid is None or current_cid != circuit["credId"]:
@@ -1636,22 +1682,42 @@ def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
 
 
 def manual_throttled(state, now):
-    """手动刷新防连点：距上次实际手动取数不足 MANUAL_THROTTLE_SECONDS 秒时返回 True。
+    """手动刷新防连点：距上次实际手动取数在 [0, MANUAL_THROTTLE_SECONDS) 秒内返回 True。
 
     只拦网络类数据源（Cursor / DeepSeek / Claude / Antigravity）的重复请求；
     ChatGPT 读本地文件，成本≈0，每次手动刷新都要重扫，不受此限。
+
+    系统时钟回拨会让 manualTs 落在未来，或 state 里出现 inf/nan；这类非有限
+    或负差值一律视为未节流，避免手动刷新被永久锁死。
     """
     if not isinstance(state, dict):
         return False
     try:
         last = float(state.get("manualTs") or 0)
     except (TypeError, ValueError):
-        last = 0.0
+        return False
     try:
         now = float(now)
     except (TypeError, ValueError):
         return False
-    return (now - last) < MANUAL_THROTTLE_SECONDS
+    if not math.isfinite(last) or not math.isfinite(now):
+        return False
+    delta = now - last
+    return 0 <= delta < MANUAL_THROTTLE_SECONDS
+
+
+def network_manual_skip(manual, state, now):
+    """把 --manual 拆成 (manual_network, skip_network)。
+
+    manual_network=True 表示本次手动刷新可以真正重取网络数据源；
+    skip_network=True 表示命中 10 秒防连点，网络类数据源必须跳过远程请求。
+    ChatGPT 不在这个判断里，手动时始终重扫本地。
+    """
+    if not manual:
+        return False, False
+    if manual_throttled(state, now):
+        return False, True
+    return True, False
 
 
 # --------------------------------------------------------------------------
@@ -1945,10 +2011,6 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
                                                        with_minutes=False))))
-        # 数据来自本地 Codex 会话快照，不是实时接口；标出记录时间避免误以为刷新失效。
-        snapshot_rel = relative_time(codex.get("snapshotAt"))
-        menu.append(note(
-            "\t基于 Codex 会话" + (" · " + snapshot_rel if snapshot_rel else "")))
     elif codex_detail and codex_err:
         menu.append(separator())
         # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
@@ -2335,11 +2397,8 @@ def _expect_menu_detail(expect):
            "重置时间应是较小的次要说明，不跟主数字抢颜色")
     expect(any("计费周期" in _menu_text(entry) and entry.get("style") == "note"
                for entry in menu), "计费周期还在，并且是次要说明")
-    snapshot = [entry for entry in menu if "基于 Codex 会话" in _menu_text(entry)]
-    expect(len(snapshot) == 1 and "分钟前" in _menu_text(snapshot[0])
-           and snapshot[0].get("tone") == "secondary"
-           and snapshot[0].get("style") == "note",
-           "ChatGPT 应显示 Codex 会话快照时间，且为次要说明：%r" % (snapshot,))
+    expect(not any("基于 Codex 会话" in _menu_text(entry) for entry in menu),
+           "ChatGPT 下拉不应再显示「基于 Codex 会话」行")
 
     header = [entry for entry in menu
               if percent_segment(entry) and "55.0%" in _menu_text(entry)]
@@ -3011,7 +3070,7 @@ def _expect_guardrails(expect):
     expect(ttl_calls["n"] == 1 and err is None and data["modelsPct"] == 33.0,
            "手动刷新应绕过 TTL 并真正重取：%r" % (data,))
 
-    # 10 秒手动防连点
+    # 10 秒手动防连点 + 时钟回拨/非有限值保护
     throttle_state = {"manualTs": 1000.0}
     expect(manual_throttled(throttle_state, 1005.0) is True,
            "10 秒内应判定为连点并跳过网络请求")
@@ -3020,15 +3079,185 @@ def _expect_guardrails(expect):
     expect(manual_throttled({}, 1005.0) is False, "没有记录时不应节流")
     expect(manual_throttled({"manualTs": "bad"}, 1005.0) is False,
            "损坏记录应按未节流处理")
+    # 时钟回拨（manualTs 在未来）与非有限值不得锁死手动刷新
+    expect(manual_throttled({"manualTs": 1000.0}, 1000.0 - 3600.0) is False,
+           "时钟回拨导致 manualTs 在未来时不应节流")
+    expect(manual_throttled({"manualTs": "inf"}, 1000.0) is False,
+           "inf 不应节流")
+    expect(manual_throttled({"manualTs": "nan"}, 1000.0) is False,
+           "nan 不应节流")
+    expect(manual_throttled({"manualTs": float("inf")}, 1000.0) is False,
+           "浮点 inf 不应节流")
+    expect(manual_throttled({"manualTs": 1000.0}, float("nan")) is False,
+           "now 为 nan 时不应节流")
 
-    # ChatGPT 快照相对时间
-    snap_now = 1_700_000_000.0
-    expect(relative_time(snap_now - 30, now=snap_now) == "刚刚", "30 秒内显示刚刚")
-    expect(relative_time(snap_now - 5 * 60, now=snap_now) == "5 分钟前", "分钟级")
-    expect(relative_time(snap_now - 3 * 3600, now=snap_now) == "3 小时前", "小时级")
-    expect(relative_time(snap_now - 2 * 86400, now=snap_now) == "2 天前", "天级")
-    expect(relative_time(None, now=snap_now) == "", "缺失快照时间返回空串")
-    expect(relative_time("bad", now=snap_now) == "", "非法快照时间返回空串")
+    # 命中防连点时网络源跳过 fetcher，只回显缓存；ChatGPT 仍重扫本地
+    expect(network_manual_skip(True, {"manualTs": 1000.0}, 1002.0) == (False, True),
+           "2 秒内连点应标记跳过网络请求")
+    expect(network_manual_skip(True, {"manualTs": 1000.0}, 1010.0) == (True, False),
+           "满 10 秒应允许网络重取")
+    expect(network_manual_skip(False, {"manualTs": 1000.0}, 1002.0) == (False, False),
+           "自动刷新不走手动防连点")
+    skip_calls = {"n": 0}
+
+    def skip_fetch_fn():
+        skip_calls["n"] += 1
+        return {"ts": 200.0, "credId": cid_a, "modelsPct": 99.0}
+
+    skip_state = {}
+    skip_cached = {"ts": 100.0, "credId": cid_a, "modelsPct": 12.0}
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, skip_fetch_fn, skip_cached, False, skip_state,
+        current_cid=cid_a, manual=False, skip_fetch=True, now=1002.0)
+    expect(skip_calls["n"] == 0 and data == skip_cached and err is None and not stale,
+           "防连点应跳过 fetcher 并回显缓存：%r" % (data,))
+    error_cached = {"ts": 100.0, "credId": cid_a, "error": "上次失败"}
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, skip_fetch_fn, error_cached, False, skip_state,
+        current_cid=cid_a, manual=False, skip_fetch=True, now=1002.0)
+    expect(skip_calls["n"] == 0 and data is None and err == "上次失败",
+           "防连点应回显上次错误且不发请求")
+    data, err, stale, drop = resolve_guarded(
+        "cursor", True, skip_fetch_fn, None, False, skip_state,
+        current_cid=cid_a, manual=False, skip_fetch=True,
+        last_error="上次超时", now=1002.0)
+    expect(skip_calls["n"] == 0 and data is None and err == "上次超时",
+           "防连点无缓存时应回显持久化的上次错误")
+
+    # 过期缓存 -> 第 1 次 --manual 超时 stale=True -> 2 秒内再点 --manual 仍保持 stale=True 与失败提示
+    timeout_calls = {"n": 0}
+
+    def timeout_then_ok_fetcher():
+        timeout_calls["n"] += 1
+        if timeout_calls["n"] == 1:
+            raise RuntimeError("请求超时")
+        return {"ts": 1015.0, "credId": cid_a, "modelsPct": 55.0}
+
+    stale_state = {}
+    stale_last_errors = {}
+    expired_cached = {"ts": 100.0, "credId": cid_a, "modelsPct": 12.0}
+    manual_1, skip_1 = network_manual_skip(True, stale_state, 1000.0)
+    expect(manual_1 is True and skip_1 is False, "首次手动不应被节流")
+    data1, err1, stale1, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_1, skip_fetch=skip_1,
+        last_error=stale_last_errors.get("cursor"), now=1000.0)
+    stale_state["manualTs"] = 1000.0
+    update_last_errors(
+        stale_last_errors,
+        [("cursor", data1, err1, stale1, False)],
+        skip_network=skip_1)
+    expect(timeout_calls["n"] == 1 and data1 == expired_cached
+           and stale1 is True and err1 == "请求超时"
+           and stale_last_errors.get("cursor") == "请求超时",
+           "首次手动超时应降级为 stale=True 并持久化 lastErrors")
+
+    manual_2, skip_2 = network_manual_skip(True, stale_state, 1002.0)
+    expect(manual_2 is False and skip_2 is True, "2 秒内连点应命中防连点")
+    data2, err2, stale2, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_2, skip_fetch=skip_2,
+        last_error=stale_last_errors.get("cursor"), now=1002.0)
+    update_last_errors(
+        stale_last_errors,
+        [("cursor", data2, err2, stale2, False)],
+        skip_network=skip_2)
+    expect(timeout_calls["n"] == 1 and data2 == expired_cached
+           and stale2 is True and err2 == "请求超时"
+           and stale_last_errors.get("cursor") == "请求超时",
+           "防连点回显缓存时不得丢失 stale=True 与上次错误：%r %r %r" % (stale2, err2, stale_last_errors))
+
+    manual_3, skip_3 = network_manual_skip(True, stale_state, 1015.0)
+    data3, err3, stale3, _ = resolve_guarded(
+        "cursor", True, timeout_then_ok_fetcher, expired_cached, False, stale_state,
+        current_cid=cid_a, manual=manual_3, skip_fetch=skip_3,
+        last_error=stale_last_errors.get("cursor"), now=1015.0)
+    update_last_errors(
+        stale_last_errors,
+        [("cursor", data3, err3, stale3, False)],
+        skip_network=skip_3)
+    expect(timeout_calls["n"] == 2 and data3["modelsPct"] == 55.0
+           and stale3 is False and err3 is None and "cursor" not in stale_last_errors,
+           "满 10 秒真实取数成功后应清除 lastErrors")
+
+    # TTL 内缓存 -> 手动超时写入 lastErrors -> 自动刷新命中 TTL 缓存（不清除）-> 手动连点仍保留 stale=True 与失败提示 -> 满 10 秒真实取数成功后清除
+    ttl_edge_calls = {"n": 0}
+
+    def ttl_edge_fetcher():
+        ttl_edge_calls["n"] += 1
+        if ttl_edge_calls["n"] == 1:
+            raise RuntimeError("请求超时")
+        return {"ts": 1015.0, "credId": cid_a, "modelsPct": 66.0}
+
+    ttl_edge_state = {}
+    ttl_edge_errors = {}
+    fresh_cached = {"ts": 940.0, "credId": cid_a, "modelsPct": 22.0}
+    m1, s1 = network_manual_skip(True, ttl_edge_state, 1000.0)
+    d1, e1, st1, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m1, skip_fetch=s1,
+        last_error=ttl_edge_errors.get("cursor"), now=1000.0)
+    ttl_edge_state["manualTs"] = 1000.0
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d1, e1, st1, False)],
+        skip_network=s1)
+    expect(ttl_edge_calls["n"] == 1 and st1 is True and e1 == "请求超时"
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "TTL 内手动超时应写入 lastErrors")
+
+    # 1 秒后自动刷新命中 TTL 缓存（fresh=True, manual=False）：未真正取数，不得清除 lastErrors
+    m_auto, s_auto = network_manual_skip(False, ttl_edge_state, 1001.0)
+    d_auto, e_auto, st_auto, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m_auto, skip_fetch=s_auto,
+        last_error=ttl_edge_errors.get("cursor"), now=1001.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d_auto, e_auto, st_auto, True and not m_auto)],
+        skip_network=s_auto)
+    expect(ttl_edge_calls["n"] == 1 and e_auto is None and st_auto is False
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "自动刷新命中 TTL 缓存时不得清除 lastErrors")
+
+    # 2 秒内手动连点：仍保留 stale=True 与失败提示
+    m2, s2 = network_manual_skip(True, ttl_edge_state, 1002.0)
+    d2, e2, st2, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m2, skip_fetch=s2,
+        last_error=ttl_edge_errors.get("cursor"), now=1002.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d2, e2, st2, True and not m2)],
+        skip_network=s2)
+    expect(ttl_edge_calls["n"] == 1 and d2 == fresh_cached
+           and st2 is True and e2 == "请求超时"
+           and ttl_edge_errors.get("cursor") == "请求超时",
+           "自动刷新命中 TTL 后手动连点仍应保留 stale=True 与上次错误")
+
+    # 满 10 秒手动刷新真实取数成功后清除 lastErrors
+    m3, s3 = network_manual_skip(True, ttl_edge_state, 1015.0)
+    d3, e3, st3, _ = resolve_guarded(
+        "cursor", True, ttl_edge_fetcher, fresh_cached, True, ttl_edge_state,
+        current_cid=cid_a, manual=m3, skip_fetch=s3,
+        last_error=ttl_edge_errors.get("cursor"), now=1015.0)
+    update_last_errors(
+        ttl_edge_errors,
+        [("cursor", d3, e3, st3, True and not m3)],
+        skip_network=s3)
+    expect(ttl_edge_calls["n"] == 2 and d3["modelsPct"] == 66.0
+           and st3 is False and e3 is None and "cursor" not in ttl_edge_errors,
+           "满 10 秒真实取数成功后应清除 lastErrors")
+    # ChatGPT 手动时始终 fresh=False，本地重扫不受节流影响
+    codex_calls = {"n": 0}
+
+    def codex_fetch():
+        codex_calls["n"] += 1
+        return {"ts": 1.0, "snapshotAt": 1}
+
+    resolve(True, codex_fetch, {"ts": 0.0, "snapshotAt": 1}, False)
+    expect(codex_calls["n"] == 1, "手动刷新 ChatGPT 应重扫本地文件")
+
     inferred = apply_reset_inference({
         "snapshotAt": 123, "primaryPct": 5, "primaryResetsAt": 0,
         "secondaryPct": 5, "secondaryResetsAt": 0})
@@ -3141,6 +3370,34 @@ def self_test():
     rl_no_ts, at_no_ts = newest_codex_limits([(no_ts_mtime, no_ts)])
     expect(rl_no_ts and at_no_ts == no_ts_mtime,
            "缺失时间戳时应退回文件 mtime：%r" % (at_no_ts,))
+    # 同文件：无时间戳旧行 + 合法时间戳新行 → 选合法时间戳新行
+    mixed = os.path.join(codex_dir, "mixed.jsonl")
+    with open(mixed, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"payload": {"rate_limits": {
+            "primary": {"used_percent": 11, "resets_at": 1}}}}) + "\n")
+        handle.write(codex_line("2026-12-10T02:00:00.000Z", 73))
+    mixed_mtime = time.time()
+    os.utime(mixed, (mixed_mtime, mixed_mtime))
+    rl_mixed, at_mixed = newest_codex_limits([(mixed_mtime, mixed)])
+    expect(rl_mixed and rl_mixed["primary"]["used_percent"] == 73,
+           "同文件无时间戳旧行不能盖过合法时间戳新行：%r" % (rl_mixed,))
+    expect(at_mixed and abs(
+        at_mixed - _epoch_from_iso("2026-12-10T02:00:00.000Z")) < 1,
+           "选中合法时间戳行时应取其原始时间：%r" % (at_mixed,))
+    # 同文件：两行都缺时间戳 → 选后读到的较新行，并用文件 mtime 补快照时间
+    both_nots = os.path.join(codex_dir, "both_nots.jsonl")
+    with open(both_nots, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"payload": {"rate_limits": {
+            "primary": {"used_percent": 11, "resets_at": 1}}}}) + "\n")
+        handle.write(json.dumps({"payload": {"rate_limits": {
+            "primary": {"used_percent": 73, "resets_at": 1}}}}) + "\n")
+    both_mtime = time.time() - 60
+    os.utime(both_nots, (both_mtime, both_mtime))
+    rl_both, at_both = newest_codex_limits([(both_mtime, both_nots)])
+    expect(rl_both and rl_both["primary"]["used_percent"] == 73,
+           "同文件都缺时间戳时应取后读到的较新行：%r" % (rl_both,))
+    expect(at_both == both_mtime,
+           "都缺时间戳时应以文件 mtime 补齐快照时间：%r" % (at_both,))
     shutil.rmtree(codex_dir)
 
     expect(claude_bucket({"utilization": None, "resets_at": "2026-01-01T00:00:00Z"}) is None,
@@ -3574,7 +3831,12 @@ def main():
     state = load_state()
     now = time.time()
     # 网络类数据源的手动重取同样要防连点；ChatGPT 是本地扫描，不受此限。
-    manual_network = manual and not manual_throttled(state, now)
+    # 命中防连点时 skip_network=True，网络源直接跳过远程请求。
+    manual_network, skip_network = network_manual_skip(manual, state, now)
+    # 上一次失败的错误提示（持久化），供防连点跳过时回显，避免连点后列直接消失。
+    last_errors = state.get("lastErrors")
+    if not isinstance(last_errors, dict):
+        last_errors = {}
     ttl = cfg["display"]["cacheSeconds"]
     cred_ids = {}
 
@@ -3625,27 +3887,33 @@ def main():
         return menu or detail
 
     cursor_on = active("cursor")
+    cursor_fresh = is_fresh("cursor") if cursor_on else False
     cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
         "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
-        is_fresh("cursor") if cursor_on else False,
+        cursor_fresh,
         state, current_cid=provider_cred_id("cursor") if cursor_on else None,
-        manual=manual_network, now=now)
+        manual=manual_network, skip_fetch=skip_network,
+        last_error=last_errors.get("cursor"), now=now)
     deepseek_on = active("deepseek")
+    deepseek_fresh = is_fresh("deepseek") if deepseek_on else False
     deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve_guarded(
         "deepseek", deepseek_on,
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
         cached_entry("deepseek"),
-        is_fresh("deepseek") if deepseek_on else False,
+        deepseek_fresh,
         state, current_cid=provider_cred_id("deepseek") if deepseek_on else None,
-        manual=manual_network, now=now)
+        manual=manual_network, skip_fetch=skip_network,
+        last_error=last_errors.get("deepseek"), now=now)
     claude_on = active("claude")
+    claude_fresh = is_fresh("claude") if claude_on else False
     claude, claude_err, claude_stale, drop_claude = resolve_guarded(
         "claude", claude_on,
         lambda: fetch_claude(claude_service_name(cfg)),
         cached_entry("claude"),
-        is_fresh("claude") if claude_on else False,
+        claude_fresh,
         state, current_cid=provider_cred_id("claude") if claude_on else None,
-        manual=manual_network, now=now)
+        manual=manual_network, skip_fetch=skip_network,
+        last_error=last_errors.get("claude"), now=now)
     # ChatGPT 读本地文件，手动刷新每次都要重扫，不受 TTL 与防连点限制。
     codex, codex_err, codex_stale, drop_codex = resolve(
         active("codex"), fetch_codex, cached_entry("codex"),
@@ -3653,21 +3921,29 @@ def main():
     # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
     # 手动刷新绕过冷却，但同样受 10 秒防连点约束。
     agy_on = active("agy", default=False)
+    agy_fresh = is_fresh("agy") if agy_on else False
     agy_failed = cached_entry("agyFailed") or {}
-    agy_cooldown = (agy_on and not manual_network
-                    and now - float(agy_failed.get("ts") or 0) < ttl["fetch"])
-    if agy_cooldown:
-        agy = cached_entry("agy")
-        agy_err, agy_stale, drop_agy = agy_failed.get("error") or "读取失败", agy is not None, False
+    if not agy_on:
+        agy, agy_err, agy_stale, drop_agy = None, None, False, False
+    elif skip_network:
+        # 防连点：不拉起 agy，回显已有额度或上次错误。
+        agy, agy_err, agy_stale, drop_agy = skipped_result(
+            cached_entry("agy"), agy_failed.get("error"), last_errors.get("agy"))
     else:
-        agy, agy_err, agy_stale, drop_agy = resolve(
-            agy_on, fetch_agy, cached_entry("agy"),
-            is_fresh("agy") and not manual_network)
-        # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
-        if agy_err and agy_err != "未安装":
-            state["agyFailed"] = {"ts": now, "error": agy_err}
+        agy_cooldown = (agy_on and not manual_network
+                        and now - float(agy_failed.get("ts") or 0) < ttl["fetch"])
+        if agy_cooldown:
+            agy = cached_entry("agy")
+            agy_err, agy_stale, drop_agy = agy_failed.get("error") or "读取失败", agy is not None, False
         else:
-            state.pop("agyFailed", None)
+            agy, agy_err, agy_stale, drop_agy = resolve(
+                agy_on, fetch_agy, cached_entry("agy"),
+                agy_fresh and not manual_network)
+            # 未安装只是查文件，下一分钟再看。其余失败都要拉起 agy，等满 5 分钟。
+            if agy_err and agy_err != "未安装":
+                state["agyFailed"] = {"ts": now, "error": agy_err}
+            else:
+                state.pop("agyFailed", None)
     if manual_network:
         # 记录本次真正发起的手动刷新，供 10 秒防连点判断。
         state["manualTs"] = now
@@ -3687,6 +3963,25 @@ def main():
             state.pop(key, None)
         elif data is not None and not data.get("error"):
             state[key] = data
+    # 记住上一次取数错误，供 10 秒防连点跳过时回显；防连点跳过与 TTL 缓存命中均不修改，仅真实取数成功后清除。
+    update_last_errors(
+        last_errors,
+        (
+            ("cursor", cursor, cursor_err, cursor_stale,
+             cursor_fresh and not manual_network),
+            ("deepseek", deepseek, deepseek_err, deepseek_stale,
+             deepseek_fresh and not manual_network),
+            ("claude", claude, claude_err, claude_stale,
+             claude_fresh and not manual_network),
+            ("agy", agy, agy_err, agy_stale,
+             agy_fresh and not manual_network),
+        ),
+        skip_network=skip_network,
+    )
+    if last_errors:
+        state["lastErrors"] = last_errors
+    else:
+        state.pop("lastErrors", None)
     state.pop("ts", None)
     save_state(state)
 

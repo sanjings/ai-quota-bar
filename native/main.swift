@@ -626,6 +626,12 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             page.isEnabled = true
             pages.addItem(page)
         }
+        pages.addItem(.separator())
+        let topUp = NSMenuItem(title: "DeepSeek 充值 ↗", action: #selector(openLink(_:)), keyEquivalent: "")
+        topUp.target = self
+        topUp.representedObject = URL(string: "https://platform.deepseek.com/top_up")
+        topUp.isEnabled = true
+        pages.addItem(topUp)
         usage.submenu = pages
         usage.isEnabled = true
         // 两行都自带图标，左边才对齐。系统齿轮只认标题恰好是「设置…」。
@@ -655,6 +661,20 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                 self?.checkForRelease { outcome in
                     done(Self.releaseStatus(outcome))
                 }
+            }, credentialStatus: { [weak self] kind, service in
+                self?.credentialStatus(for: kind, service: service) ?? .missing
+            }, onConfigureCredential: { [weak self] kind, service, done in
+                guard let self else {
+                    done(false)
+                    return
+                }
+                let spec: CredentialSpec
+                switch kind {
+                case .claude: spec = Self.claudeSpec
+                case .cursor: spec = Self.cursorSpec
+                case .deepseek: spec = Self.deepseekSpec
+                }
+                done(self.configureCredential(spec, service: service))
             })
         }
     }
@@ -917,25 +937,66 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         noun: "密钥")
 
     @objc private func configureCursorToken() {
-        configureCredential(Self.cursorSpec, service: Self.cursorSpec.service)
+        _ = configureCredential(Self.cursorSpec, service: Self.cursorSpec.service)
     }
 
     /// DeepSeek 的服务名以菜单项带来的为准（对应 config.json 的
     /// deepseek.keychainService），这样改配置不需要重编译
     @objc private func configureDeepSeekKey(_ sender: NSMenuItem) {
         let service = (sender.representedObject as? String) ?? Self.deepseekSpec.service
-        configureCredential(Self.deepseekSpec, service: service)
+        _ = configureCredential(Self.deepseekSpec, service: service)
     }
 
     /// Claude 的服务名以菜单项带来的为准（对应 config.json 的 claude.keychainService）
     @objc private func configureClaudeKey(_ sender: NSMenuItem) {
         let service = (sender.representedObject as? String) ?? Self.claudeSpec.service
-        configureCredential(Self.claudeSpec, service: service)
+        _ = configureCredential(Self.claudeSpec, service: service)
+    }
+
+    private func credentialStatus(
+        for kind: SettingsFormLayout.CredentialKind,
+        service: String
+    ) -> SettingsFormLayout.CredentialStatus {
+        guard hasKeychainItem(service: service) else { return .missing }
+        if let menu = payload?.menu {
+            let invalid: Bool
+            switch kind {
+            case .claude:
+                invalid = menu.contains { $0.action == "configure-claude-key" }
+            case .deepseek:
+                invalid = menu.contains { $0.action == "configure-deepseek-key" }
+            case .cursor:
+                invalid = menu.contains { entry in
+                    let text = (entry.title ?? "") + (entry.segments?.map(\.text).joined() ?? "")
+                    return (entry.action == "configure-cursor-token" && text.contains("Token 已过期"))
+                        || text.contains("Cursor 不可用")
+                }
+            }
+            if invalid { return .invalid }
+        }
+        return .configured
+    }
+
+    private func hasKeychainItem(service: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", service]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
     }
 
     /// 弹窗粘贴 → 校验 → 写 Keychain → 刷新菜单。
     /// 校验放在写入之前，失败不会覆盖掉当前仍可用的凭证。
-    private func configureCredential(_ spec: CredentialSpec, service: String) {
+    @discardableResult
+    private func configureCredential(_ spec: CredentialSpec, service: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = spec.title
         alert.informativeText = spec.hint
@@ -957,26 +1018,28 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
 
         alert.accessoryView = container
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
 
         let secret = Self.normalizeToken(field.stringValue)
         guard !secret.isEmpty else {
             showMessage("没有输入内容", "请粘贴\(spec.noun)后重试。", style: .warning)
-            return
+            return false
         }
 
         // 1) 先校验：不写入、不改缓存
         switch verify(secret, flag: spec.verifyFlag) {
         case .failed(let message):
             showMessage("\(spec.noun)校验失败", message, style: .warning)
+            return false
         case .ok(let result):
             // 2) 校验通过才落库
             if let writeError = writeToKeychain(secret, service: service) {
                 showMessage("写入 Keychain 失败", writeError, style: .critical)
-                return
+                return false
             }
             showMessage("配置成功", result.summary ?? "已保存。")
             refresh(manual: true)
+            return true
         }
     }
 

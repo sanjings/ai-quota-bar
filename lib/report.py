@@ -2044,8 +2044,6 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                         "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                                  countdown(resets_at * 1000,
                                                            with_minutes=False))))
-            menu.append(item("\t更换密钥", action="configure-claude-key",
-                             service=claude_service, tabs=[LABEL_TAB]))
         else:
             shown_err = claude_err or (claude or {}).get("error")
             if shown_err or isinstance(claude, dict):
@@ -2160,15 +2158,22 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 service=cfg["deepseek"]["keychainService"]))
         else:
             symbol = currency_symbol(deepseek.get("currency"))
-            amount_tone = "danger" if (ds_low or ds_unavailable) else "ok"
-            # 名称保持标题色。低余额或已不可用时，主数字改为危险色。
+            if ds_unavailable:
+                amount_tone = "danger"
+                label_tone = "danger"
+            elif ds_low:
+                amount_tone = "warn"
+                label_tone = "warn"
+            else:
+                amount_tone = "ok"
+                label_tone = "label"
+            # 名称保持标题色。仅低于阈值时标预警色，官方 is_available=false 时标危险色。
             menu.append({
                 "kind": "item",
                 "style": "title",
                 "segments": [
                     {"text": "DeepSeek", "tone": "title", "emphasis": "semibold"},
-                    {"text": "  余额",
-                     "tone": "danger" if (ds_low or ds_unavailable) else "label"},
+                    {"text": "  余额", "tone": label_tone},
                     {"text": "  %s%s" % (symbol, deepseek.get("total") or "--"),
                      "tone": amount_tone, "emphasis": "semibold", "tabular": True},
                 ],
@@ -2177,13 +2182,11 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 symbol, deepseek.get("granted") or "0",
                 symbol, deepseek.get("toppedUp") or "0")))
             if ds_unavailable:
-                # 官方 is_available=false：余额已不足以发起请求，比"低于阈值"更严重
+                # 官方 is_available=false：余额已不足以发起请求，按需浮现单一救火项
                 menu.append(note("\t余额不足，已无法发起请求", tone="danger"))
-            menu.append(item("\t去充值",
-                             href="https://platform.deepseek.com/top_up",
-                             tabs=[LABEL_TAB]))
-            menu.append(item("\t更换密钥", action="configure-deepseek-key",
-                             service=cfg["deepseek"]["keychainService"], tabs=[LABEL_TAB]))
+                menu.append(item("\t去充值 ↗",
+                                 href="https://platform.deepseek.com/top_up",
+                                 tabs=[LABEL_TAB]))
 
     menu = []
     for key in order:
@@ -2417,9 +2420,9 @@ def _expect_menu_detail(expect):
 
     balance = rows("DeepSeek")[0]
     expect(balance["segments"][0]["tone"] == "title", "DeepSeek 名称是标题")
-    expect(balance["segments"][-1]["tone"] == "danger"
+    expect(balance["segments"][-1]["tone"] == "warn"
            and balance["segments"][-1]["emphasis"] == "semibold",
-           "低于阈值的余额数字用危险色，并且是主指标")
+           "仅低于阈值且 available=True 时，余额数字用预警色，并且是主指标")
     expect(any("赠金余额" in _menu_text(entry) and entry.get("tone") == "secondary"
                for entry in menu), "赠金拆分还在，作为次要说明")
 
@@ -2430,10 +2433,12 @@ def _expect_menu_detail(expect):
     expect(any(entry.get("refresh") for entry in clicks), "手动刷新还在")
     expect(any(entry.get("action") == "configure-cursor-token" for entry in clicks),
            "更换 token 还在")
-    expect(any(entry.get("href") == "https://platform.deepseek.com/top_up" for entry in clicks),
-           "去充值还在")
-    expect(any(entry.get("action") == "configure-claude-key" for entry in clicks),
-           "更换 Claude 密钥还在")
+    expect(all(entry.get("href") != "https://platform.deepseek.com/top_up" for entry in clicks),
+           "正常态主菜单不再常驻去充值")
+    expect(all(entry.get("action") != "configure-deepseek-key" for entry in clicks),
+           "正常态主菜单不再常驻更换 DeepSeek 密钥")
+    expect(all(entry.get("action") != "configure-claude-key" for entry in clicks),
+           "正常态主菜单不再常驻更换 Claude 密钥")
     expect(all("progress" not in entry for entry in clicks),
            "可点行不挂进度，避免自绘把点击吃掉")
     refresh = next(entry for entry in clicks if entry.get("refresh"))
@@ -2689,6 +2694,34 @@ def _expect_empty_states(expect):
         err_rows[1], "配置 DeepSeek 密钥", "configure-deepseek-key",
         service=cfg["deepseek"]["keychainService"]),
            "DeepSeek 配置入口不对：%r" % (err_rows[1],))
+
+    ds_low_payload = build_payload(
+        cfg, cursor, None, False,
+        {"total": "5.00", "granted": "0.00", "toppedUp": "5.00", "currency": "CNY", "available": True},
+        None, False, codex, None, False, claude, None, False, agy, None, False)
+    ds_low_rows = section(ds_low_payload, 4)
+    expect(ds_low_rows[0]["segments"][2]["tone"] == "warn",
+           "仅低于阈值且 is_available=true 时，余额数字应为 warn 色：%r" % (ds_low_rows[0],))
+    expect(all(entry.get("href") != "https://platform.deepseek.com/top_up" for entry in ds_low_rows)
+           and all(entry.get("action") != "configure-deepseek-key" for entry in ds_low_rows),
+           "仅低于阈值时不应在主菜单常驻去充值或更换密钥：%r" % (ds_low_rows,))
+
+    ds_unavail_payload = build_payload(
+        cfg, cursor, None, False,
+        {"total": "0.00", "granted": "0.00", "toppedUp": "0.00", "currency": "CNY", "available": False},
+        None, False, codex, None, False, claude, None, False, agy, None, False)
+    ds_unavail_rows = section(ds_unavail_payload, 4)
+    expect(ds_unavail_rows[0]["segments"][2]["tone"] == "danger",
+           "is_available=false 时余额数字应为 danger 色：%r" % (ds_unavail_rows[0],))
+    expect(any("余额不足，已无法发起请求" in _menu_text(entry) and entry.get("tone") == "danger"
+               for entry in ds_unavail_rows),
+           "is_available=false 时应保留红字阻断说明：%r" % (ds_unavail_rows,))
+    expect(any(entry.get("href") == "https://platform.deepseek.com/top_up"
+               and "去充值 ↗" in _menu_text(entry)
+               for entry in ds_unavail_rows),
+           "is_available=false 时应按需浮现去充值 ↗：%r" % (ds_unavail_rows,))
+    expect(all(entry.get("action") != "configure-deepseek-key" for entry in ds_unavail_rows),
+           "is_available=false 时也不应常驻更换密钥：%r" % (ds_unavail_rows,))
 
     for agy_err in ("未安装", "未登录"):
         agy_fail = build_payload(

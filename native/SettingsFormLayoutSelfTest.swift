@@ -37,7 +37,7 @@ extension SettingsFormLayout {
         if advanced.count != 1 || advanced[0].title != "高级" {
             throw SettingsFormLayoutTestFailure(description: "应只有一个「高级」区")
         }
-        if primary.map(\.title) != ["数据源", "通知", "阈值", "更新", "显示"] {
+        if primary.map(\.title) != ["数据源", "凭据与充值", "通知", "阈值", "更新", "显示"] {
             throw SettingsFormLayoutTestFailure(description: "常用分区顺序不对：\(primary.map(\.title))")
         }
         if !advancedStartsCollapsed {
@@ -83,6 +83,27 @@ extension SettingsFormLayout {
             || updateSection?.rows.contains(.updateHelp) != true {
             throw SettingsFormLayoutTestFailure(description: "通知和更新的短说明应跟在对应开关后面")
         }
+        guard let credSection = sections.first(where: { $0.title == "凭据与充值" }) else {
+            throw SettingsFormLayoutTestFailure(description: "缺少「凭据与充值」分区")
+        }
+        if credSection.advanced
+            || credSection.rows != [.credential(.claude), .credential(.cursor), .credential(.deepseek), .credentialHelp] {
+            throw SettingsFormLayoutTestFailure(description: "「凭据与充值」行顺序或位置不对：\(credSection)")
+        }
+        if CredentialStatus.configured.badgeText != "已配置"
+            || CredentialStatus.missing.badgeText != "未配置"
+            || CredentialStatus.invalid.badgeText != "已失效" {
+            throw SettingsFormLayoutTestFailure(description: "凭据状态胶囊文案不对")
+        }
+        if credentialButtonTitle(for: .claude, status: .missing) != "配置密钥…"
+            || credentialButtonTitle(for: .claude, status: .configured) != "更换密钥…"
+            || credentialButtonTitle(for: .claude, status: .invalid) != "更换密钥…"
+            || credentialButtonTitle(for: .cursor, status: .missing) != "配置 Token…"
+            || credentialButtonTitle(for: .cursor, status: .configured) != "更换 Token…"
+            || credentialButtonTitle(for: .deepseek, status: .missing) != "配置密钥…"
+            || credentialButtonTitle(for: .deepseek, status: .configured) != "更换密钥…" {
+            throw SettingsFormLayoutTestFailure(description: "凭据按钮文案不对")
+        }
         if fieldLabel(for: .deepseekService) != "DeepSeek 钥匙串服务名"
             || fieldLabel(for: .claudeService) != "Claude 钥匙串服务名"
             || fieldLabel(for: .cacheFetch) != "网络缓存（秒）"
@@ -94,14 +115,15 @@ extension SettingsFormLayout {
 
     private static func expectCopy() throws {
         let expectedNotification = "达到预警、危险，或余额低于阈值时各提醒一次。同一重置周期不重复。关掉后不再发送。"
+        let expectedCredential = "密钥仅写入本机钥匙串，不保存在配置文件中；更换后会立即校验并刷新，无需点击「应用」。"
         let expectedUpdate = "默认只在菜单提示，点一下打开 Release 页面。勾选并保存后，确认过才会安装，配置和缓存会保留。"
         let expectedSave = "「应用」写入后不关窗口，下一轮刷新生效。「保存并关闭」成功后才关闭。直接关掉不会保存。"
         let expectedAdvanced = "服务名要和钥匙串条目一致。网络缓存最低 60 秒，一般不用改。"
-        if notificationHelp != expectedNotification || updateHelp != expectedUpdate
-            || saveHelp != expectedSave || advancedHint != expectedAdvanced {
+        if notificationHelp != expectedNotification || credentialHelp != expectedCredential
+            || updateHelp != expectedUpdate || saveHelp != expectedSave || advancedHint != expectedAdvanced {
             throw SettingsFormLayoutTestFailure(description: "说明文案应是短句")
         }
-        for text in [notificationHelp, updateHelp, saveHelp, advancedHint] {
+        for text in [notificationHelp, credentialHelp, updateHelp, saveHelp, advancedHint] {
             if text.contains("/") || text.contains("~") || text.count > 80 {
                 throw SettingsFormLayoutTestFailure(description: "说明里不该出现完整路径，也应保持短句：\(text)")
             }

@@ -10,19 +10,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let configPath: String
     private let onSaved: () -> Void
     private let onCheckUpdate: (@escaping (String) -> Void) -> Void
+    private let credentialStatus: (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus
+    private let onConfigureCredential: (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
     private var controls: SettingsControls?
     private var formStack: NSStackView?
     private var formScroll: NSScrollView?
     private var advancedContainer: NSStackView?
     private var advancedDisclosure: NSButton?
     private var sourceOrderList: SourceOrderListView?
+    private var credentialRows: [SettingsFormLayout.CredentialKind: CredentialSettingsRow] = [:]
     private var didScrollToStart = false
     private static var shared: SettingsWindowController?
 
     static func show(
         configPath: String,
         onSaved: @escaping () -> Void,
-        onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void
+        onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void,
+        credentialStatus: @escaping (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus,
+        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
     ) {
         if let existing = shared, existing.window?.isVisible == true {
             existing.window?.makeKeyAndOrderFront(nil)
@@ -32,7 +37,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let controller = SettingsWindowController(
             configPath: configPath,
             onSaved: onSaved,
-            onCheckUpdate: onCheckUpdate)
+            onCheckUpdate: onCheckUpdate,
+            credentialStatus: credentialStatus,
+            onConfigureCredential: onConfigureCredential)
         shared = controller
         controller.window?.center()
         controller.showWindow(nil)
@@ -42,11 +49,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private init(
         configPath: String,
         onSaved: @escaping () -> Void,
-        onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void
+        onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void,
+        credentialStatus: @escaping (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus,
+        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
     ) {
         self.configPath = configPath
         self.onSaved = onSaved
         self.onCheckUpdate = onCheckUpdate
+        self.credentialStatus = credentialStatus
+        self.onConfigureCredential = onConfigureCredential
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: SettingsFormLayout.windowWidth, height: 560),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -315,6 +326,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         switch row {
         case .source(let source):
             return sourceRow(source, menu: controls.menuButton(source), detail: controls.detailButton(source))
+        case .credential(let kind):
+            let service = serviceName(for: kind, controls: controls)
+            let row = CredentialSettingsRow(
+                kind: kind,
+                status: credentialStatus(kind, service),
+                onConfigure: { [weak self] in
+                    guard let self, let controls = self.controls else { return }
+                    let activeService = self.serviceName(for: kind, controls: controls)
+                    self.onConfigureCredential(kind, activeService) { [weak self] succeeded in
+                        guard succeeded else { return }
+                        self?.credentialRows[kind]?.update(status: .configured)
+                    }
+                },
+                onTopUp: kind == .deepseek ? {
+                    if let url = URL(string: "https://platform.deepseek.com/top_up") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } : nil)
+            credentialRows[kind] = row
+            return row
+        case .credentialHelp:
+            return wrappingLabel(SettingsFormLayout.credentialHelp, size: 12, color: .secondaryLabelColor)
         case .notifications:
             return controls.notifications
         case .notificationHelp:
@@ -349,6 +382,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.cacheLocal)
         case .configPath:
             return pathRow(SettingsFormLayout.fieldLabel(for: row), configPath)
+        }
+    }
+
+    private func serviceName(for kind: SettingsFormLayout.CredentialKind, controls: SettingsControls) -> String {
+        switch kind {
+        case .claude:
+            let trimmed = controls.claudeService.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "claude-session-key" : trimmed
+        case .cursor:
+            return "cursor-session-token"
+        case .deepseek:
+            let trimmed = controls.service.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "deepseek-api-key" : trimmed
         }
     }
 
@@ -796,5 +842,142 @@ private final class SourceOrderListView: NSStackView {
         for item in rows {
             addArrangedSubview(item)
         }
+    }
+}
+
+/// 凭据状态胶囊（「已配置」「未配置」「已失效」），随浅色/深色外观自适应。
+private final class StatusPillView: NSView {
+    var status: SettingsFormLayout.CredentialStatus {
+        didSet {
+            label.stringValue = status.badgeText
+            needsDisplay = true
+        }
+    }
+
+    private let label: NSTextField
+
+    init(status: SettingsFormLayout.CredentialStatus) {
+        self.status = status
+        self.label = NSTextField(labelWithString: status.badgeText)
+        super.init(frame: .zero)
+        wantsLayer = true
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let bg: NSColor
+        let fg: NSColor
+        switch status {
+        case .configured:
+            bg = NSColor.systemGreen.withAlphaComponent(dark ? 0.18 : 0.12)
+            fg = dark
+                ? NSColor(srgbRed: 0.188, green: 0.820, blue: 0.345, alpha: 1)
+                : NSColor(srgbRed: 0.106, green: 0.498, blue: 0.216, alpha: 1)
+        case .missing:
+            bg = NSColor.secondaryLabelColor.withAlphaComponent(0.12)
+            fg = .secondaryLabelColor
+        case .invalid:
+            bg = NSColor.systemRed.withAlphaComponent(dark ? 0.18 : 0.12)
+            fg = dark
+                ? NSColor(srgbRed: 1.0, green: 0.541, blue: 0.502, alpha: 1)
+                : NSColor(srgbRed: 0.769, green: 0.102, blue: 0.086, alpha: 1)
+        }
+        layer?.backgroundColor = bg.cgColor
+        layer?.cornerRadius = bounds.height / 2
+        label.textColor = fg
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+/// 设置「凭据与充值」的一行：左侧名称 + 状态胶囊，右侧操作按钮。
+private final class CredentialSettingsRow: NSStackView {
+    private let kind: SettingsFormLayout.CredentialKind
+    private let pill: StatusPillView
+    private let configureButton: NSButton
+    private let onConfigure: () -> Void
+    private let onTopUp: (() -> Void)?
+
+    init(
+        kind: SettingsFormLayout.CredentialKind,
+        status: SettingsFormLayout.CredentialStatus,
+        onConfigure: @escaping () -> Void,
+        onTopUp: (() -> Void)?
+    ) {
+        self.kind = kind
+        self.pill = StatusPillView(status: status)
+        self.onConfigure = onConfigure
+        self.onTopUp = onTopUp
+        self.configureButton = NSButton(
+            title: SettingsFormLayout.credentialButtonTitle(for: kind, status: status),
+            target: nil,
+            action: nil)
+        super.init(frame: .zero)
+
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 8
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 400).isActive = true
+
+        let nameLabel = NSTextField(labelWithString: kind.title)
+        nameLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        addArrangedSubview(nameLabel)
+
+        pill.setContentHuggingPriority(.required, for: .horizontal)
+        addArrangedSubview(pill)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addArrangedSubview(spacer)
+
+        if onTopUp != nil {
+            let topUpButton = NSButton(title: "去充值 ↗", target: self, action: #selector(topUpClicked))
+            topUpButton.bezelStyle = .rounded
+            addArrangedSubview(topUpButton)
+        }
+
+        configureButton.bezelStyle = .rounded
+        configureButton.target = self
+        configureButton.action = #selector(configureClicked)
+        addArrangedSubview(configureButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(status: SettingsFormLayout.CredentialStatus) {
+        pill.status = status
+        configureButton.title = SettingsFormLayout.credentialButtonTitle(for: kind, status: status)
+    }
+
+    @objc private func configureClicked() {
+        onConfigure()
+    }
+
+    @objc private func topUpClicked() {
+        onTopUp?()
     }
 }

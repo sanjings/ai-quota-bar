@@ -27,6 +27,7 @@ enum SettingsFormLayout {
     static let saveAndCloseTitle = "保存并关闭"
 
     static let notificationHelp = "达到预警、危险，或余额低于阈值时各提醒一次。同一重置周期不重复。关掉后不再发送。"
+    static let credentialHelp = "密钥仅写入本机钥匙串，不保存在配置文件中；更换后会立即校验并刷新，无需点击「应用」。"
     static let updateHelp = "默认只在菜单提示，点一下打开 Release 页面。勾选并保存后，确认过才会安装，配置和缓存会保留。"
     static let saveHelp = "「应用」写入后不关窗口，下一轮刷新生效。「保存并关闭」成功后才关闭。直接关掉不会保存。"
     static let advancedHint = "服务名要和钥匙串条目一致。网络缓存最低 60 秒，一般不用改。"
@@ -74,8 +75,48 @@ enum SettingsFormLayout {
         order.filter { $0 != .agy }
     }
 
+    enum CredentialKind: String, Equatable, CaseIterable {
+        case claude
+        case cursor
+        case deepseek
+
+        var title: String {
+            switch self {
+            case .claude: return "Claude"
+            case .cursor: return "Cursor"
+            case .deepseek: return "DeepSeek"
+            }
+        }
+    }
+
+    enum CredentialStatus: Equatable {
+        case configured
+        case missing
+        case invalid
+
+        var badgeText: String {
+            switch self {
+            case .configured: return "已配置"
+            case .missing: return "未配置"
+            case .invalid: return "已失效"
+            }
+        }
+    }
+
+    static func credentialButtonTitle(for kind: CredentialKind, status: CredentialStatus) -> String {
+        switch (kind, status) {
+        case (.cursor, .missing): return "配置 Token…"
+        case (.cursor, .configured), (.cursor, .invalid): return "更换 Token…"
+        case (.claude, .missing), (.deepseek, .missing): return "配置密钥…"
+        case (.claude, .configured), (.claude, .invalid), (.deepseek, .configured), (.deepseek, .invalid):
+            return "更换密钥…"
+        }
+    }
+
     enum Row: Equatable {
         case source(SourceID)
+        case credential(CredentialKind)
+        case credentialHelp
         case notifications
         case notificationHelp
         case warn
@@ -103,6 +144,10 @@ enum SettingsFormLayout {
 
     static let sections: [Section] = [
         Section(title: "数据源", advanced: false, rows: defaultSourceOrder.map { .source($0) }),
+        Section(
+            title: "凭据与充值",
+            advanced: false,
+            rows: [.credential(.claude), .credential(.cursor), .credential(.deepseek), .credentialHelp]),
         Section(title: "通知", advanced: false, rows: [.notifications, .notificationHelp]),
         Section(title: "阈值", advanced: false, rows: [.warn, .danger, .lowBalance]),
         Section(title: "更新", advanced: false, rows: [.autoUpdate, .updateHelp, .checkUpdate, .updateStatus]),
@@ -149,8 +194,8 @@ enum SettingsFormLayout {
         case .cacheFetch: return "网络缓存（秒）"
         case .cacheLocal: return "本地缓存（秒）"
         case .configPath: return "配置文件"
-        case .source, .notifications, .notificationHelp, .showBars, .autoUpdate, .updateHelp,
-             .checkUpdate, .updateStatus, .advancedHint:
+        case .source, .credential, .credentialHelp, .notifications, .notificationHelp, .showBars,
+             .autoUpdate, .updateHelp, .checkUpdate, .updateStatus, .advancedHint:
             return ""
         }
     }

@@ -1583,13 +1583,37 @@ def skipped_result(cached, *errors):
     return None, None, False, False
 
 
+def read_last_error(raw_entry, current_cid=None):
+    """读取 lastErrors 里的错误文本。若绑定了 credId，仅在仍为同一凭据时生效。"""
+    if isinstance(raw_entry, dict):
+        msg = raw_entry.get("error")
+        if not msg:
+            return None
+        if "credId" in raw_entry and raw_entry.get("credId") != current_cid:
+            return None
+        return str(msg)
+    if isinstance(raw_entry, str) and raw_entry:
+        return raw_entry
+    return None
+
+
 def update_last_errors(last_errors, entries, skip_network=False):
     """更新持久化错误映射：防连点跳过与 TTL 缓存命中均不修改；仅真实取数成功才清除。"""
     if skip_network:
         return
-    for key, data, err, stale, cache_hit in entries:
+    for entry in entries:
+        if len(entry) == 6:
+            key, data, err, stale, cache_hit, cred_id = entry
+            has_cred_id = True
+        else:
+            key, data, err, stale, cache_hit = entry
+            cred_id = None
+            has_cred_id = False
         if err:
-            last_errors[key] = err
+            if has_cred_id:
+                last_errors[key] = {"error": str(err), "credId": cred_id}
+            else:
+                last_errors[key] = err
         elif not cache_hit and not stale and data is not None and not data.get("error"):
             last_errors.pop(key, None)
 
@@ -1621,12 +1645,23 @@ def resolve_guarded(key, enabled, fetcher, cached, fresh, state,
     backoff = _read_backoff(state, key)
 
     if skip_fetch:
-        # 防连点：不碰熔断/退避状态，也不发请求，只回显已有结果。
+        # 防连点：不碰熔断/退避状态，也不发请求，只回显同凭据的已有结果。
+        effective_cached_error = None
+        if isinstance(cached, dict) and cached.get("error"):
+            cached_cid = cached.get("credId")
+            if not cached_cid or cached_cid == current_cid:
+                effective_cached_error = cached.get("error")
+        effective_last_error = read_last_error(last_error, current_cid=current_cid)
+        effective_circuit_error = (
+            circuit["error"]
+            if circuit and current_cid is not None and circuit.get("credId") == current_cid
+            else None
+        )
         return skipped_result(
             fallback_cached,
-            cached.get("error") if cached else None,
-            last_error,
-            circuit["error"] if circuit else None,
+            effective_cached_error,
+            effective_last_error,
+            effective_circuit_error,
             backoff["error"] if backoff else None)
 
     if circuit is not None:
@@ -3371,6 +3406,48 @@ def _expect_guardrails(expect):
     expect(ttl_edge_calls["n"] == 2 and d3["modelsPct"] == 66.0
            and st3 is False and e3 is None and "cursor" not in ttl_edge_errors,
            "满 10 秒真实取数成功后应清除 lastErrors")
+
+    # 旧凭据 401 写入 lastErrors -> 更换新凭据/服务名 -> 2 秒内手动刷新命中防连点 -> credentials 不得误标 invalid
+    cid_b = "cred-b-hash"
+    rotate_state = {}
+    rotate_errors = {}
+
+    def claude_401_old():
+        raise CredentialError("Claude 密钥已失效（HTTP 401）", status=401)
+
+    rm1, rs1 = network_manual_skip(True, rotate_state, 2000.0)
+    rd1, re1, rst1, _ = resolve_guarded(
+        "claude", True, claude_401_old, None, False, rotate_state,
+        current_cid=cid_a, manual=rm1, skip_fetch=rs1,
+        last_error=rotate_errors.get("claude"), now=2000.0)
+    rotate_state["manualTs"] = 2000.0
+    update_last_errors(
+        rotate_errors,
+        [("claude", rd1, re1, rst1, False, cid_a)],
+        skip_network=rs1)
+    expect(rotate_errors.get("claude") == {"error": "Claude 密钥已失效（HTTP 401）", "credId": cid_a},
+           "lastErrors 应绑定对应凭据指纹 credId：%r" % (rotate_errors.get("claude"),))
+
+    rm2, rs2 = network_manual_skip(True, rotate_state, 2002.0)
+    expect(rm2 is False and rs2 is True, "2 秒内手动刷新应命中防连点")
+    rd2, re2, rst2, _ = resolve_guarded(
+        "claude", True, claude_401_old, None, False, rotate_state,
+        current_cid=cid_b, manual=rm2, skip_fetch=rs2,
+        last_error=rotate_errors.get("claude"), now=2002.0)
+    expect(rd2 is None and re2 is None and rst2 is False,
+           "更换新凭据后 2 秒内防连点不得回显旧凭据 401：%r %r" % (rd2, re2))
+    rotate_creds = build_credential_states(
+        DEFAULT_CONFIG,
+        claude=rd2, claude_err=re2,
+        cred_ids={"claude": cid_b, "cursor": cid_b, "deepseek": cid_b},
+        state=rotate_state,
+    )
+    expect(rotate_creds["claude"]["status"] == "configured",
+           "新凭据在防连点期间不得被旧 401 误标为 invalid：%r" % (rotate_creds["claude"],))
+    expect(read_last_error("旧字符串错误", current_cid=cid_b) == "旧字符串错误"
+           and read_last_error({"error": "HTTP 401", "credId": cid_a}, current_cid=cid_a) == "HTTP 401"
+           and read_last_error({"error": "HTTP 401", "credId": cid_a}, current_cid=cid_b) is None,
+           "read_last_error 应兼容旧字符串格式并隔离不同 credId")
     # ChatGPT 手动时始终 fresh=False，本地重扫不受节流影响
     codex_calls = {"n": 0}
 
@@ -4009,12 +4086,16 @@ def main():
         menu, detail = source_places(cfg, key, default)
         return menu or detail
 
+    cred_snapshot = {
+        key: provider_cred_id(key)
+        for key in ("claude", "cursor", "deepseek")
+    }
     cursor_on = active("cursor")
     cursor_fresh = is_fresh("cursor") if cursor_on else False
     cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
         "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
         cursor_fresh,
-        state, current_cid=provider_cred_id("cursor") if cursor_on else None,
+        state, current_cid=cred_snapshot["cursor"] if cursor_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("cursor"), now=now)
     deepseek_on = active("deepseek")
@@ -4024,7 +4105,7 @@ def main():
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
         cached_entry("deepseek"),
         deepseek_fresh,
-        state, current_cid=provider_cred_id("deepseek") if deepseek_on else None,
+        state, current_cid=cred_snapshot["deepseek"] if deepseek_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("deepseek"), now=now)
     claude_on = active("claude")
@@ -4034,7 +4115,7 @@ def main():
         lambda: fetch_claude(claude_service_name(cfg)),
         cached_entry("claude"),
         claude_fresh,
-        state, current_cid=provider_cred_id("claude") if claude_on else None,
+        state, current_cid=cred_snapshot["claude"] if claude_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("claude"), now=now)
     # ChatGPT 读本地文件，手动刷新每次都要重扫，不受 TTL 与防连点限制。
@@ -4091,11 +4172,11 @@ def main():
         last_errors,
         (
             ("cursor", cursor, cursor_err, cursor_stale,
-             cursor_fresh and not manual_network),
+             cursor_fresh and not manual_network, cred_snapshot["cursor"]),
             ("deepseek", deepseek, deepseek_err, deepseek_stale,
-             deepseek_fresh and not manual_network),
+             deepseek_fresh and not manual_network, cred_snapshot["deepseek"]),
             ("claude", claude, claude_err, claude_stale,
-             claude_fresh and not manual_network),
+             claude_fresh and not manual_network, cred_snapshot["claude"]),
             ("agy", agy, agy_err, agy_stale,
              agy_fresh and not manual_network),
         ),
@@ -4108,10 +4189,6 @@ def main():
     state.pop("ts", None)
     save_state(state)
 
-    cred_snapshot = {
-        key: provider_cred_id(key)
-        for key in ("claude", "cursor", "deepseek")
-    }
     credentials = build_credential_states(
         cfg,
         cursor=cursor, cursor_err=cursor_err,

@@ -35,6 +35,7 @@ if [[ "${WANE_NO_OPEN:-0}" == "1" ]]; then
   NO_OPEN=1
 fi
 WORK=""
+KEEP_WORK=0
 
 usage() {
   cat <<'EOF'
@@ -72,7 +73,7 @@ fail() {
 }
 
 cleanup() {
-  if [[ -n "$WORK" && -d "$WORK" ]]; then
+  if [[ "$KEEP_WORK" == "0" && -n "$WORK" && -d "$WORK" ]]; then
     rm -rf "$WORK" 2>/dev/null || true
   fi
 }
@@ -161,6 +162,16 @@ if [[ "$INSTALL_DIR" == "/" ]]; then
 fi
 if [[ -e "$INSTALL_DIR" && ! -d "$INSTALL_DIR" ]]; then
   fail "安装路径已存在但不是目录：$INSTALL_DIR"
+fi
+if [[ -d "$INSTALL_DIR" ]]; then
+  shopt -s dotglob nullglob
+  existing_entries=("$INSTALL_DIR"/*)
+  shopt -u dotglob nullglob
+  if [[ ${#existing_entries[@]} -gt 0 ]] \
+      && [[ ! -d "$INSTALL_DIR/Wane.app" ]] \
+      && [[ ! -f "$INSTALL_DIR/quota.1m.sh" ]]; then
+    fail "安装目录非空且无法确认是 Wane 旧安装：${INSTALL_DIR}。现有内容未被改动。"
+  fi
 fi
 if [[ -n "$SHA_PATH" && -z "$ZIP_PATH" ]]; then
   fail "--sha256 只能和 --zip 一起使用。"
@@ -352,8 +363,12 @@ fi
 if [[ -d "$INSTALL_DIR" ]]; then
   mv "$INSTALL_DIR" "$WORK/old" || fail "无法移走旧安装目录：${INSTALL_DIR}（可能正被占用或权限不足）。现有安装未被改动。"
   if ! mv "$NEW" "$INSTALL_DIR"; then
-    mv "$WORK/old" "$INSTALL_DIR" >/dev/null 2>&1 || true
-    fail "替换安装目录失败，已尝试恢复旧安装：$INSTALL_DIR"
+    if ! mv "$WORK/old" "$INSTALL_DIR" >/dev/null 2>&1; then
+      KEEP_WORK=1
+      echo "安装失败：替换安装目录失败，且旧安装恢复失败。旧安装备份保留在：$WORK/old" >&2
+      exit 1
+    fi
+    fail "替换安装目录失败，已恢复旧安装：$INSTALL_DIR"
   fi
 else
   mv "$NEW" "$INSTALL_DIR" || fail "写入安装目录失败：$INSTALL_DIR"

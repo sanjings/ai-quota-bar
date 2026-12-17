@@ -820,7 +820,7 @@ def claude_request(url, session_key):
     headers = {
         "Accept": "application/json",
         "Cookie": "sessionKey=" + session_key,
-        "User-Agent": "AI-Quota-Bar",
+        "User-Agent": "Wane",
     }
     request = urllib.request.Request(url, headers=headers, method="GET")
     retry_after = None

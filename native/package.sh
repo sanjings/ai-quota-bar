@@ -10,10 +10,10 @@
 #                 写入 .app 的营销版本会去掉 v 前缀和连字符后缀。
 #
 # 产物：
-#   dist/AI-Quota-Bar-<版本>-macos.zip
-#   dist/AI-Quota-Bar-<版本>-macos.zip.sha256
+#   dist/Wane-<版本>-macos.zip
+#   dist/Wane-<版本>-macos.zip.sha256
 #
-# .app 写到临时目录，不覆盖 native/AI Quota Bar.app（那个路径可能正挂在菜单栏上）。
+# .app 写到临时目录，不覆盖 native/Wane.app（那个路径可能正挂在菜单栏上）。
 # 签名是 ad-hoc。默认只提示新的正式 Release。设置里打开「允许立即安装」后，
 # 确认过才会用同页的 .sha256 校验并替换这一份目录。
 # Gatekeeper 说明见 zip 里的 INSTALL.txt 和 README。
@@ -22,7 +22,7 @@ set -euo pipefail
 
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NATIVE="$BASE_DIR/native"
-APP_NAME="AI Quota Bar"
+APP_NAME="Wane"
 
 if [[ -n "${APP_VERSION:-}" ]]; then
     ZIP_VERSION="${APP_VERSION#v}"
@@ -54,7 +54,7 @@ iconutil -c icns "$NATIVE/AppIcon.iconset" -o "$NATIVE/AppIcon.icns"
 
 echo "==> 组装 $ZIP_VERSION"
 stage="$(mktemp -d)"
-ROOT_NAME="AI-Quota-Bar-${ZIP_VERSION}-macos"
+ROOT_NAME="Wane-${ZIP_VERSION}-macos"
 DEST="$stage/$ROOT_NAME"
 mkdir -p "$DEST/lib"
 
@@ -70,19 +70,19 @@ cp "$BASE_DIR/SECURITY.md" "$DEST/SECURITY.md"
 chmod +x "$DEST/quota.1m.sh"
 
 cat > "$DEST/INSTALL.txt" <<EOF
-AI Quota Bar ${ZIP_VERSION}（macOS）
+Wane ${ZIP_VERSION}（macOS）
 
 这个目录要整份保留。.app 只负责菜单栏显示，额度数据来自同目录的
 quota.1m.sh、lib/report.py 和 lib/notify.py，版本检查和安装包校验来自 lib/release_check.py，
 配置在同目录的 config.json。
 整份文件夹可以放到任意位置，包括「应用程序」下面的子文件夹。
-不要只把 AI Quota Bar.app 拖进「应用程序」：单独拷走会找不到脚本，菜单没有数据。
+不要只把 Wane.app 拖进「应用程序」：单独拷走会找不到脚本，菜单没有数据。
 
 系统要求：macOS 12 或更新，以及本机的 /usr/bin/python3（安装 Xcode 命令行工具后就有）。
 GitHub Actions 打出的是 arm64。Intel Mac 请在本机按 README 从源码编译。
 
 打开：
-  先做下面的 Gatekeeper 步骤，再双击「AI Quota Bar.app」。
+  先做下面的 Gatekeeper 步骤，再双击「Wane.app」。
 
 Gatekeeper：
   这个 .app 是 ad-hoc 签名（codesign --sign -），没有 Apple Developer ID，也没有公证。
@@ -99,10 +99,10 @@ Gatekeeper：
   cache/ 会在第一次取数后出现。
   Cursor / DeepSeek / Claude 的凭证写在本机钥匙串里，说明见 SECURITY.md。
   菜单里的配置步骤和源码安装相同，见：
-  https://github.com/sanjings/ai-quota-bar/blob/main/README.md
+  https://github.com/sanjings/wane/blob/main/README.md
 
 开机自启：
-  把本目录里的 AI Quota Bar.app 加进登录项，不要加另一份拷贝。
+  把本目录里的 Wane.app 加进登录项，不要加另一份拷贝。
   macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。
   macOS 12：系统偏好设置 → 用户与群组 → 登录项。
 

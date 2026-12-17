@@ -659,7 +659,7 @@ private func wrappingLabel(_ text: String, size: CGFloat, color: NSColor) -> NST
 }
 
 
-private let sourceOrderPasteboardType = NSPasteboard.PasteboardType("com.sanjings.ai-quota-bar.source-order-row")
+private let sourceOrderPasteboardType = NSPasteboard.PasteboardType("com.sanjings.wane.source-order-row")
 
 /// 设置「数据源」的一行。只有左侧手柄能开始拖动。
 private final class SourceSettingsRow: NSStackView {

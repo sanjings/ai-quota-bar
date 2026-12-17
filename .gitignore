@@ -7,7 +7,7 @@ __pycache__/
 *.pyc
 
 # 构建产物（build.sh / package.sh 生成）
-native/AI Quota Bar.app/
+native/Wane.app/
 native/AppIcon.icns
 native/AppIcon.iconset/
 dist/

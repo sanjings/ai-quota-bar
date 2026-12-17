@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>AI Quota Bar</string>
+	<string>Wane</string>
 	<key>CFBundleDisplayName</key>
-	<string>AI Quota Bar</string>
+	<string>Wane</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.sanjings.quotabar</string>
 	<key>CFBundleExecutable</key>
-	<string>ai-quota-bar</string>
+	<string>wane</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>

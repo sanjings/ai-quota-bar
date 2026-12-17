@@ -7,13 +7,13 @@
   --check-release <版本>
   {"ok": true, "update": false}
   {"ok": true, "update": true, "tag": "v0.3.0", "url": "https://github.com/...",
-   "zip": "https://github.com/.../AI-Quota-Bar-0.3.0-macos.zip",
-   "sha256": "https://github.com/.../AI-Quota-Bar-0.3.0-macos.zip.sha256"}
+   "zip": "https://github.com/.../Wane-0.3.0-macos.zip",
+   "sha256": "https://github.com/.../Wane-0.3.0-macos.zip.sha256"}
   {"ok": false}
 
   --stage-release <zip-url> <sha-url>
   下载 zip，用同一次 Release 上的 .sha256 校验并解压到临时目录。不改安装目录。
-  {"ok": true, "root": "/var/.../quota-staged-.../AI-Quota-Bar-0.3.0-macos"}
+  {"ok": true, "root": "/var/.../quota-staged-.../Wane-0.3.0-macos"}
   {"ok": false, "error": "校验和不匹配。没有改动当前安装。"}
 
   --apply-update <安装目录> <root> [--wait-pid 旧进程] [--relaunch]
@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-REPO = "sanjings/ai-quota-bar"
+REPO = "sanjings/wane"
 API_URL = "https://api.github.com/repos/%s/releases/latest" % REPO
 # 正式 Release 的 JSON 目前只有几 KB。设上限是为了读响应时能停下来。
 MAX_BODY = 256 * 1024
@@ -48,7 +48,7 @@ DOWNLOAD_TIMEOUT = 60
 # 当前正式包大约 300KB。上限只为了在读响应时能停下来。
 MAX_ZIP = 64 * 1024 * 1024
 MAX_SHA = 4096
-APP_DIR = "AI Quota Bar.app"
+APP_DIR = "Wane.app"
 # shortcut: 只跟随这些 GitHub 下载域名。换 CDN 时要补主机名，否则下载失败且不替换安装。
 _DOWNLOAD_HOSTS = frozenset([
     "github.com",
@@ -57,7 +57,7 @@ _DOWNLOAD_HOSTS = frozenset([
     "github-releases.githubusercontent.com",
     "objects-origin.githubusercontent.com",
 ])
-_DOWNLOAD_PREFIX = "/sanjings/ai-quota-bar/releases/download/"
+_DOWNLOAD_PREFIX = "/sanjings/wane/releases/download/"
 _PRESERVE = {"config.json", "cache"}
 _MACHO = (
     b"\xfe\xed\xfa\xcf",
@@ -181,7 +181,7 @@ def zip_filename(tag):
     version = tag[1:] if tag[:1] in ("v", "V") else tag
     if not version or not safe_tag(version):
         return None
-    return "AI-Quota-Bar-%s-macos.zip" % version
+    return "Wane-%s-macos.zip" % version
 
 
 def parse_asset_url(url):
@@ -202,7 +202,7 @@ def parse_asset_url(url):
     if rest.count("/") != 1:
         return None
     tag, name = rest.split("/", 1)
-    # 文件名比 tag 长（多了 AI-Quota-Bar- 和 -macos.zip.sha256）。
+    # 文件名比 tag 长（多了 Wane- 和 -macos.zip.sha256）。
     if not safe_tag(tag) or not _safe_token(name, 96):
         return None
     return tag, name
@@ -273,7 +273,7 @@ def download(url, dest, limit, allowed_hosts, disable_proxy=False):
     opener = urllib.request.build_opener(*handlers)
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "AI-Quota-Bar", "Accept": "*/*"},
+        headers={"User-Agent": "Wane", "Accept": "*/*"},
     )
     try:
         response = opener.open(request, timeout=DOWNLOAD_TIMEOUT)
@@ -377,7 +377,7 @@ def assert_contained(dest):
 
 
 def valid_layout(root):
-    binary = os.path.join(root, APP_DIR, "Contents", "MacOS", "ai-quota-bar")
+    binary = os.path.join(root, APP_DIR, "Contents", "MacOS", "wane")
     script = os.path.join(root, "quota.1m.sh")
     report = os.path.join(root, "lib", "report.py")
     return os.path.isfile(binary) and os.path.isfile(script) and os.path.isfile(report)
@@ -401,7 +401,7 @@ def verify_signature(root):
     """ad-hoc 签名只能证明包是完整的，不能证明是谁签的。信任来自 .sha256。"""
     if not os.path.exists("/usr/bin/codesign"):
         return
-    binary = os.path.join(root, APP_DIR, "Contents", "MacOS", "ai-quota-bar")
+    binary = os.path.join(root, APP_DIR, "Contents", "MacOS", "wane")
     with open(binary, "rb") as handle:
         magic = handle.read(4)
     if magic not in _MACHO:
@@ -707,7 +707,7 @@ def fetch_latest():
         API_URL,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "AI-Quota-Bar",
+            "User-Agent": "Wane",
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
@@ -835,7 +835,7 @@ def self_test():
         found == {
             "update": True,
             "tag": "v0.2.0",
-            "url": "https://github.com/sanjings/ai-quota-bar/releases/tag/v0.2.0",
+            "url": "https://github.com/sanjings/wane/releases/tag/v0.2.0",
         },
         "older build gets the release page, got %r" % (found,),
     )
@@ -864,7 +864,7 @@ def self_test():
     opened = interpret(poisoned, "0.2.0")
     expect(
         isinstance(opened, dict)
-        and opened.get("url") == "https://github.com/sanjings/ai-quota-bar/releases/tag/v0.3.0",
+        and opened.get("url") == "https://github.com/sanjings/wane/releases/tag/v0.3.0",
         "ignore foreign html_url, got %r" % (opened,),
     )
 
@@ -880,7 +880,7 @@ def self_test():
 
 def _asset_doc(tag, zip_url, sha_url, zip_name=None):
     version = tag[1:] if tag[:1] in ("v", "V") else tag
-    name = zip_name or ("AI-Quota-Bar-%s-macos.zip" % version)
+    name = zip_name or ("Wane-%s-macos.zip" % version)
     return {
         "tag_name": tag,
         "draft": False,
@@ -904,7 +904,7 @@ def _write_release_tree(root, marker):
     binary = os.path.join(root, APP_DIR, "Contents", "MacOS")
     os.makedirs(binary)
     os.makedirs(os.path.join(root, "lib"))
-    with open(os.path.join(binary, "ai-quota-bar"), "wb") as handle:
+    with open(os.path.join(binary, "wane"), "wb") as handle:
         handle.write(marker)
     with open(os.path.join(root, "quota.1m.sh"), "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\n")
@@ -917,11 +917,11 @@ def _write_release_tree(root, marker):
 def _zip_release(marker):
     import io
 
-    folder = "AI-Quota-Bar-9.9.9-macos"
+    folder = "Wane-9.9.9-macos"
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         payload = {
-            folder + "/AI Quota Bar.app/Contents/MacOS/ai-quota-bar": marker,
+            folder + "/Wane.app/Contents/MacOS/wane": marker,
             folder + "/quota.1m.sh": b"#!/bin/sh\n",
             folder + "/lib/report.py": b"# new\n",
             folder + "/config.json": b'{"from": "package"}\n',
@@ -929,15 +929,15 @@ def _zip_release(marker):
         }
         for name, data in payload.items():
             info = zipfile.ZipInfo(name)
-            info.external_attr = (0o755 if name.endswith(("ai-quota-bar", "quota.1m.sh")) else 0o644) << 16
+            info.external_attr = (0o755 if name.endswith(("wane", "quota.1m.sh")) else 0o644) << 16
             archive.writestr(info, data)
     return buffer.getvalue()
 
 
 def _test_update_flow(expect):
     good_zip = (
-        "https://github.com/sanjings/ai-quota-bar/releases/download/v0.3.0/"
-        "AI-Quota-Bar-0.3.0-macos.zip"
+        "https://github.com/sanjings/wane/releases/download/v0.3.0/"
+        "Wane-0.3.0-macos.zip"
     )
     good_sha = good_zip + ".sha256"
     found = interpret(_asset_doc("v0.3.0", good_zip, good_sha), "0.2.0")
@@ -977,14 +977,14 @@ def _test_update_flow(expect):
         _raises_update(lambda: _check_transport("http://127.0.0.1:9/x", _DOWNLOAD_HOSTS)),
         "production hosts do not include the test server",
     )
-    expect(parse_sha256("abc  AI-Quota-Bar-0.2.0-macos.zip", "AI-Quota-Bar-0.2.0-macos.zip") is None, "short digest")
+    expect(parse_sha256("abc  Wane-0.2.0-macos.zip", "Wane-0.2.0-macos.zip") is None, "short digest")
     digest = "a" * 64
     expect(
-        parse_sha256(digest + "  AI-Quota-Bar-0.2.0-macos.zip", "AI-Quota-Bar-0.2.0-macos.zip") == digest,
+        parse_sha256(digest + "  Wane-0.2.0-macos.zip", "Wane-0.2.0-macos.zip") == digest,
         "shasum line",
     )
     expect(
-        parse_sha256(digest + "  other.zip", "AI-Quota-Bar-0.2.0-macos.zip") is None,
+        parse_sha256(digest + "  other.zip", "Wane-0.2.0-macos.zip") is None,
         "sha filename must match the zip",
     )
 
@@ -1007,7 +1007,7 @@ def _test_stage_and_apply(expect):
     marker = b"new-binary"
     blob = _zip_release(marker)
     digest = hashlib.sha256(blob).hexdigest()
-    sha_line = digest + "  AI-Quota-Bar-9.9.9-macos.zip\n"
+    sha_line = digest + "  Wane-9.9.9-macos.zip\n"
     routes = {
         "/ok.zip": (200, blob),
         "/bounce": (302, b""),
@@ -1065,16 +1065,16 @@ def _test_stage_and_apply(expect):
                 handle.write("{}\n")
             with open(os.path.join(install, "notes.txt"), "w", encoding="utf-8") as handle:
                 handle.write("mine\n")
-            before = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "ai-quota-bar"), "rb").read()
+            before = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "wane"), "rb").read()
 
-            zip_path = os.path.join(root, "AI-Quota-Bar-9.9.9-macos.zip")
+            zip_path = os.path.join(root, "Wane-9.9.9-macos.zip")
             with open(zip_path, "wb") as handle:
                 handle.write(blob)
             expect(
-                _raises_update(lambda: stage_archive(zip_path, ("0" * 64) + "  AI-Quota-Bar-9.9.9-macos.zip\n")),
+                _raises_update(lambda: stage_archive(zip_path, ("0" * 64) + "  Wane-9.9.9-macos.zip\n")),
                 "bad checksum raises",
             )
-            after = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "ai-quota-bar"), "rb").read()
+            after = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "wane"), "rb").read()
             expect(after == before, "bad checksum does not replace the install")
 
             slip = os.path.join(root, "slip.zip")
@@ -1093,7 +1093,7 @@ def _test_stage_and_apply(expect):
                 apply_update(install, staged)
             finally:
                 cleanup_stage(staged)
-            replaced = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "ai-quota-bar"), "rb").read()
+            replaced = open(os.path.join(install, APP_DIR, "Contents", "MacOS", "wane"), "rb").read()
             config = open(os.path.join(install, "config.json"), encoding="utf-8").read()
             note = open(os.path.join(install, "notes.txt"), encoding="utf-8").read()
             cache_text = open(os.path.join(install, "cache", "state.json"), encoding="utf-8").read()
@@ -1136,7 +1136,7 @@ def _test_wait_pid(expect, root):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    binary = os.path.join(install, APP_DIR, "Contents", "MacOS", "ai-quota-bar")
+    binary = os.path.join(install, APP_DIR, "Contents", "MacOS", "wane")
     try:
         try:
             code = proc.wait(timeout=10)

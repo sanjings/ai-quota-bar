@@ -1,4 +1,8 @@
-# AI Quota Bar
+# Wane
+
+Watch your AI quotas wax and wane — right from the macOS menu bar.
+
+在 macOS 菜单栏查看 ChatGPT、Claude、Cursor、DeepSeek 等 AI 额度与余额。
 
 macOS 菜单栏常驻小组件，同时显示 **ChatGPT（Codex）订阅额度**、**Claude 订阅额度**、**Antigravity 额度**、**Cursor 订阅额度双池**、**Grok Bot 独立周额度** 与 **DeepSeek 账户余额**。Grok Bot 和 Cursor 月度双池是两笔额度，共用同一条 Cursor token。账号有这笔周额度时，菜单栏对应列的标签是 **Cursor / Grok Bot**（斜线两侧是普通空格），数值是三格已用百分比；没有时标签仍是 **Cursor**，只有两格百分比。Claude 这一列是 claude.ai 的 5 小时与周额度，已用百分比，和 ChatGPT 同一套读法。
 
@@ -31,12 +35,14 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 ## 从 Release 安装
 
-可下载的预编译包见 [最新 Release](https://github.com/sanjings/ai-quota-bar/releases/latest)。`v0.2.1` 是第一个带设置面板、完整自动更新、额度通知和 Claude 的预编译包。[v0.1.0](https://github.com/sanjings/ai-quota-bar/releases/tag/v0.1.0) 只有源码包，[v0.2.0-rc.1](https://github.com/sanjings/ai-quota-bar/releases/tag/v0.2.0-rc.1) 是预发布，都不是当前下载入口。正式版 `v0.2.0` 已经发布。
+仓库已由 `ai-quota-bar` 更名为 `wane`（旧链接自动跳转）。v0.3.0 及更早版本内置的「允许立即安装」下载路径写死旧仓库名而失效，请到 Release 页面手动下载新包。
 
-zip 里是 ad-hoc 签名的 `AI Quota Bar.app`，以及同层的 `quota.1m.sh`、`lib/report.py`、`lib/notify.py`、`lib/release_check.py`、`config.json`，还有 `INSTALL.txt`。菜单栏程序负责显示和系统通知，取数仍由这些脚本完成。`lib/notify.py` 决定这一轮要不要发额度预警。`lib/release_check.py` 用来询问有没有新版本；设置里打开「允许立即安装」后，也用它下载并校验安装包。按下面的顺序安装即可；zip 里的 `INSTALL.txt` 是同一套说明的短版。
+可下载的预编译包见 [最新 Release](https://github.com/sanjings/wane/releases/latest)。`v0.2.1` 是第一个带设置面板、完整自动更新、额度通知和 Claude 的预编译包。[v0.1.0](https://github.com/sanjings/wane/releases/tag/v0.1.0) 只有源码包，[v0.2.0-rc.1](https://github.com/sanjings/wane/releases/tag/v0.2.0-rc.1) 是预发布，都不是当前下载入口。正式版 `v0.2.0` 已经发布。
 
-1. **下载 zip**。在上面的 Release 页面下载 `AI-Quota-Bar-<版本>-macos.zip`。同页的 `.sha256` 是 `shasum -a 256` 的结果，用来核对文件，可以不做。
-2. **解压，整份目录留在一起**。解压后得到一个文件夹，例如 `AI-Quota-Bar-0.3.0-macos/`。这个文件夹可以整体放到任意位置，包括「应用程序」下面的子文件夹。**不要只把 `AI Quota Bar.app` 拖进「应用程序」**。`.app` 必须和同层的 `quota.1m.sh`、`lib/report.py`、`lib/notify.py`、`lib/release_check.py`、`config.json` 留在同一目录；只拷走 `.app` 时，菜单没有数据。删掉 `lib/notify.py` 时额度仍在，只是不再发越线通知。删掉 `lib/release_check.py` 时额度仍在，只是不再提示新版本。
+zip 里是 ad-hoc 签名的 `Wane.app`，以及同层的 `quota.1m.sh`、`lib/report.py`、`lib/notify.py`、`lib/release_check.py`、`config.json`，还有 `INSTALL.txt`。菜单栏程序负责显示和系统通知，取数仍由这些脚本完成。`lib/notify.py` 决定这一轮要不要发额度预警。`lib/release_check.py` 用来询问有没有新版本；设置里打开「允许立即安装」后，也用它下载并校验安装包。按下面的顺序安装即可；zip 里的 `INSTALL.txt` 是同一套说明的短版。
+
+1. **下载 zip**。在上面的 Release 页面下载 `Wane-<版本>-macos.zip`。同页的 `.sha256` 是 `shasum -a 256` 的结果，用来核对文件，可以不做。
+2. **解压，整份目录留在一起**。解压后得到一个文件夹，例如 `Wane-0.3.0-macos/`。这个文件夹可以整体放到任意位置，包括「应用程序」下面的子文件夹。**不要只把 `Wane.app` 拖进「应用程序」**。`.app` 必须和同层的 `quota.1m.sh`、`lib/report.py`、`lib/notify.py`、`lib/release_check.py`、`config.json` 留在同一目录；只拷走 `.app` 时，菜单没有数据。删掉 `lib/notify.py` 时额度仍在，只是不再发越线通知。删掉 `lib/release_check.py` 时额度仍在，只是不再提示新版本。
 3. **先看 `INSTALL.txt`**。解压目录里的这份短说明覆盖同一套打开方式：Gatekeeper、配置文件、开机自启加哪一份。
 4. **去掉隔离属性**。这个包是 `codesign --sign -` 的 ad-hoc 签名，没有 Apple Developer ID，也没有公证。从浏览器下载后 Gatekeeper 会拦截，常见提示是「无法验证开发者」或「已损坏」。在解压目录打开「终端」，执行：
 
@@ -44,8 +50,8 @@ zip 里是 ad-hoc 签名的 `AI Quota Bar.app`，以及同层的 `quota.1m.sh`�
    xattr -dr com.apple.quarantine .
    ```
 
-5. **打开 `.app`**。再双击 `AI Quota Bar.app`。系统设置 → 隐私与安全性里的「仍要打开」，以及右键 → 打开，有时也能过；仍提示已损坏时，回到第 4 步。
-6. **开机自启（可选）**。把**这个解压目录里的** `AI Quota Bar.app` 加进登录项，不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
+5. **打开 `.app`**。再双击 `Wane.app`。系统设置 → 隐私与安全性里的「仍要打开」，以及右键 → 打开，有时也能过；仍提示已损坏时，回到第 4 步。
+6. **开机自启（可选）**。把**这个解压目录里的** `Wane.app` 加进登录项，不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
 
 配置改同目录的 `config.json`，改完无需重启，下一轮刷新生效。缓存写在同目录的 `cache/`，第一次取数后出现。Cursor / DeepSeek / Claude 的凭证写在本机钥匙串，步骤与源码安装相同，见下文「配置」。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
@@ -58,25 +64,25 @@ zip 里是 ad-hoc 签名的 `AI Quota Bar.app`，以及同层的 `quota.1m.sh`�
 不想用自动安装时，仍可以自己下载 zip，先退出旧进程，再打开新目录里的 `.app`：
 
 ```bash
-pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar"
+pkill -f "Wane.app/Contents/MacOS/wane"
 ```
 
 ## 快速开始
 
-从源码编译时，下面的命令都在仓库根目录执行。[v0.1.0](https://github.com/sanjings/ai-quota-bar/releases/tag/v0.1.0) 的 Release 说明是摘要，没有包含生成 `AppIcon.icns`。按本文件的步骤安装。
+从源码编译时，下面的命令都在仓库根目录执行。[v0.1.0](https://github.com/sanjings/wane/releases/tag/v0.1.0) 的 Release 说明是摘要，没有包含生成 `AppIcon.icns`。按本文件的步骤安装。
 
 `native/AppIcon.icns` 在 `.gitignore` 里，克隆下来没有这个文件。`native/build.sh` 只把它拷进 `.app`，文件不存在时会停在「图标」那一步（`cp: native/AppIcon.icns: No such file or directory`）。第一次构建先生成图标；`native/AppIcon.icns` 已经在时，可以跳过 `swiftc` 和 `iconutil` 两行。
 
 ```bash
-git clone https://github.com/sanjings/ai-quota-bar.git
-cd ai-quota-bar
+git clone https://github.com/sanjings/wane.git
+cd wane
 swiftc native/make_icon.swift -o /tmp/make_icon && /tmp/make_icon
 iconutil -c icns native/AppIcon.iconset -o native/AppIcon.icns
 bash native/build.sh
-open native/"AI Quota Bar.app"
+open native/"Wane.app"
 ```
 
-`/tmp/make_icon` 按源文件位置把 `AppIcon.iconset` 写到 `native/`。跑完应能看到 `native/AppIcon.iconset`；没有的话，确认当前目录是仓库根。`iconutil` 再打成 `native/AppIcon.icns`。`bash native/build.sh` 用脚本自身所在目录编译，产物是 `native/AI Quota Bar.app`（ad-hoc 签名）。
+`/tmp/make_icon` 按源文件位置把 `AppIcon.iconset` 写到 `native/`。跑完应能看到 `native/AppIcon.iconset`；没有的话，确认当前目录是仓库根。`iconutil` 再打成 `native/AppIcon.icns`。`bash native/build.sh` 用脚本自身所在目录编译，产物是 `native/Wane.app`（ad-hoc 签名）。
 
 程序从可执行文件向上逐级查找 `quota.1m.sh`。源码树里 `.app` 在 `native/`，脚本在仓库根；Release zip 里脚本与 `.app` 同级。两条都能找到。把 `.app` 单独放到一个没有 `quota.1m.sh` 的目录（例如只把 `.app` 拷进「应用程序」，而不是整份解压目录）时，菜单没有数据。从 Release 安装时，整份目录的放法见上文第 2 步。
 
@@ -89,24 +95,24 @@ security add-generic-password -U -s claude-session-key -a "$USER" -w # Claude，
 ```
 
 > 要求：macOS 12+（`native/Info.plist` 的 `LSMinimumSystemVersion`）。Xcode 命令行工具提供 `swiftc`、`iconutil` 和 `/usr/bin/python3`。取数脚本 `quota.1m.sh` 按这个顺序找解释器：`/usr/bin/python3`、`/opt/homebrew/bin/python3`、`/usr/local/bin/python3`。`scripts/cursor-token.sh` 固定使用 `/usr/bin/python3`。
-> 可执行文件是 `AI Quota Bar.app/Contents/MacOS/ai-quota-bar`。它向上查找 `quota.1m.sh`，源码构建时该文件在仓库根，所以开发副本放在 `native/`。
+> 可执行文件是 `Wane.app/Contents/MacOS/wane`。它向上查找 `quota.1m.sh`，源码构建时该文件在仓库根，所以开发副本放在 `native/`。
 > 若 `.app` 必须放在找不到脚本的位置：先退出已在运行的实例，再让新进程带上仓库根目录。已经在跑的实例不会改环境。登录项由系统拉起，读不到这个变量；开机自启请用解压目录或 `native/` 里、旁边能找到 `quota.1m.sh` 的那一份。在仓库根目录执行（`$(pwd)` 就是仓库根，目录里要有 `quota.1m.sh`）：
 >
 > ```bash
-> pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar" || true
-> open --env "AI_QUOTA_BAR_HOME=$(pwd)" -n "/你放置的路径/AI Quota Bar.app"
+> pkill -f "Wane.app/Contents/MacOS/wane" || true
+> open --env "WANE_HOME=$(pwd)" -n "/你放置的路径/Wane.app"
 > ```
 >
-> 只有向上找 `quota.1m.sh` 失败时才会读 `AI_QUOTA_BAR_HOME`。
+> 只有向上找 `quota.1m.sh` 失败时才会读 `WANE_HOME`。
 > ChatGPT 额度不用配凭证，读的是本机 Codex CLI 会话；Cursor / DeepSeek / Claude 的凭证说明见下文。Grok Bot 不另配凭证，和 Cursor 共用 `cursor-access-token`。Claude 用的是 claude.ai 的 `sessionKey`，不是 Claude Code 的 OAuth，也不是 API Key。
 > 凭证只进本机 Keychain，边界见 [SECURITY.md](SECURITY.md)。
 
-**开机自启**：把 `native/AI Quota Bar.app` 这个路径加进登录项。从 Release 安装的，改为解压目录里的那一份（见上文第 6 步），不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
+**开机自启**：把 `native/Wane.app` 这个路径加进登录项。从 Release 安装的，改为解压目录里的那一份（见上文第 6 步），不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
 
 **退出**：菜单栏点开 → 按 Esc 收起菜单，或
 
 ```bash
-pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar"
+pkill -f "Wane.app/Contents/MacOS/wane"
 ```
 
 ---
@@ -307,14 +313,14 @@ bash scripts/cursor-token.sh --check
 PROJ="$(pwd)"   # 项目根目录
 
 # 1. 程序是否在运行
-pgrep -lf "ai-quota-bar"
+pgrep -lf "Wane.app/Contents/MacOS/wane"
 
 # 2. 是否在正常取数（时间应为 2 分钟内）
 stat -f "%Sm %N" -t "%H:%M:%S" "$PROJ/cache/state.json"
 
 # 3. 若前两项都正常但依然看不见 → 重启一次通常即可恢复
-pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar"
-open "$PROJ/native/AI Quota Bar.app"
+pkill -f "Wane.app/Contents/MacOS/wane"
+open "$PROJ/native/Wane.app"
 ```
 
 第 3 步能恢复的原因：菜单栏项的位置由系统分配，偶发会分配到屏幕外；
@@ -391,14 +397,14 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
 
 **没有弹出额度通知**
 
-先看设置里「超过阈值时发出系统通知」是否开着，以及用量是否到了预警、危险或低余额。第一次会先说明用途，再出现系统的通知权限对话框；若当时选了不允许，到「系统设置 → 通知 → AI Quota Bar」打开。同一阈值在同一次重置周期里只发一次。把阈值调低并保存后，下一轮刷新会再发。通知发不出去时，菜单栏数字仍会更新。
+先看设置里「超过阈值时发出系统通知」是否开着，以及用量是否到了预警、危险或低余额。第一次会先说明用途，再出现系统的通知权限对话框；若当时选了不允许，到「系统设置 → 通知 → Wane」打开。同一阈值在同一次重置周期里只发一次。把阈值调低并保存后，下一轮刷新会再发。通知发不出去时，菜单栏数字仍会更新。
 
 ---
 
 ## 目录结构
 
 ```
-  ai-quota-bar/
+  wane/
   ├── quota.1m.sh              # 取数入口：定位 python3 并调用 report.py；版本参数转给 release_check.py；通知计划转给 notify.py
   ├── lib/report.py            # 取数 + 输出（数据层的全部逻辑，含阈值判定）
   ├── lib/notify.py            # 额度预警：哪些该提醒、同一周期是否已经发过
@@ -420,7 +426,7 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
   │   ├── Info.plist           #   LSUIElement=1（无 Dock 图标）；最低系统 12.0
   │   ├── build.sh             #   编译 + 打包（拷贝已有的 AppIcon.icns，不负责生成）
   │   ├── package.sh           #   生成 Release zip（图标 + build.sh + 同层脚本）
-  │   └── AI Quota Bar.app     #   应用本体（构建产物，git 忽略）
+  │   └── Wane.app           #   应用本体（构建产物，git 忽略）
   ├── SECURITY.md              # 凭证处理与数据流向声明
   └── README.md                # 本文件
   ```
@@ -445,7 +451,7 @@ bash native/build.sh
 
 **修改通知权限引导** → 改 `native/QuotaNotifier.swift`，然后 `bash native/build.sh`。
 
-**重新生成图标** → 改 `native/make_icon.swift`（配色/进度参数在文件末尾），然后在仓库根目录执行与「快速开始」相同的三步。`build.sh` 不会调用 `iconutil`，只拷贝已经生成的 `native/AppIcon.icns`：
+**重新生成图标** → 改 `native/make_icon.swift`（深色 squircle、白色月牙与光晕参数在文件里），然后在仓库根目录执行与「快速开始」相同的三步。`build.sh` 不会调用 `iconutil`，只拷贝已经生成的 `native/AppIcon.icns`：
 
 ```bash
 swiftc native/make_icon.swift -o /tmp/make_icon && /tmp/make_icon
@@ -456,12 +462,12 @@ bash native/build.sh
 **卸载**：
 
 ```bash
-pkill -f "AI Quota Bar.app/Contents/MacOS/ai-quota-bar"
+pkill -f "Wane.app/Contents/MacOS/wane"
 rm -rf <项目目录>
 security delete-generic-password -s cursor-access-token   # 若配置过 Cursor token
 security delete-generic-password -s deepseek-api-key      # 若配置过 DeepSeek 密钥；改过 keychainService 时换成那个名字
 security delete-generic-password -s claude-session-key    # 若配置过 Claude sessionKey；改过 keychainService 时换成那个名字
-# 并从登录项中移除 AI Quota Bar（路径见上文「开机自启」）
+# 并从登录项中移除 Wane（路径见上文「开机自启」）
 ```
 
 ---
@@ -484,10 +490,10 @@ security delete-generic-password -s claude-session-key    # 若配置过 Claude 
 
 ```bash
 APP_VERSION=0.3.0 bash native/package.sh
-# 产物：dist/AI-Quota-Bar-0.3.0-macos.zip 与同名的 .sha256
+# 产物：dist/Wane-0.3.0-macos.zip 与同名的 .sha256
 ```
 
-`package.sh` 把 `.app` 写到临时目录，不覆盖 `native/AI Quota Bar.app`。日常改完 Swift 仍用 `bash native/build.sh`。
+`package.sh` 把 `.app` 写到临时目录，不覆盖 `native/Wane.app`。日常改完 Swift 仍用 `bash native/build.sh`。
 
 打新的正式版时，在合并后的 `main` 上打 tag。例如 `v0.3.0`：
 
@@ -503,7 +509,7 @@ git push origin v0.3.0
 已有同名 Release 时，也可以在本地打包后补传：
 
 ```bash
-gh release upload v0.3.0 dist/AI-Quota-Bar-0.3.0-macos.zip dist/AI-Quota-Bar-0.3.0-macos.zip.sha256 --clobber
+gh release upload v0.3.0 dist/Wane-0.3.0-macos.zip dist/Wane-0.3.0-macos.zip.sha256 --clobber
 ```
 
 这条流水线只上传 zip。应用默认只打开 Release 页面；「允许立即安装」打开并且你确认之后，才会替换当前解压目录。

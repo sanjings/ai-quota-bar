@@ -1,12 +1,12 @@
 #!/bin/bash
-# 编译并打包 AI Quota Bar.app
+# 编译并打包 Wane.app
 #
 # 用法：bash native/build.sh
 # 分发 zip（.app 与取数脚本）：bash native/package.sh
 #
-# 产物：native/AI Quota Bar.app
+# 产物：native/Wane.app
 # 环境变量：
-#   APP_OUTPUT    .app 的输出路径。未设置时写到本脚本旁的 AI Quota Bar.app。
+#   APP_OUTPUT    .app 的输出路径。未设置时写到本脚本旁的 Wane.app。
 #   APP_VERSION   写入 Info.plist 的版本，如 0.2.0 或 v0.2.0。
 #                 带连字符的预发布后缀会去掉（v0.2.0-rc.1 → 0.2.0）。
 #                 未设置时沿用 native/Info.plist 里的版本号。
@@ -17,9 +17,9 @@
 set -euo pipefail
 
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_NAME="AI Quota Bar"
+APP_NAME="Wane"
 BUNDLE="${APP_OUTPUT:-$BASE_DIR/$APP_NAME.app}"
-BINARY_NAME="ai-quota-bar"
+BINARY_NAME="wane"
 
 echo "==> 清理旧产物"
 rm -rf "$BUNDLE"

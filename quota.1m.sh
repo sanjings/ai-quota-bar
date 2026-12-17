@@ -1,5 +1,5 @@
 #!/bin/bash
-# 取数入口（被 native/AI Quota Bar.app 调用，参数为 --json）。
+# 取数入口（被 native/Wane.app 调用，参数为 --json）。
 #
 # 找到可用的 python3，再把参数透传给 lib/report.py。
 # --check-release / --stage-release / --apply-update 例外：转给 lib/release_check.py。

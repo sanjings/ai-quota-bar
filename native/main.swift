@@ -1,4 +1,4 @@
-// ai-quota-bar — macOS 菜单栏原生组件
+// wane — macOS 菜单栏原生组件
 //
 // 定位：**纯渲染层**。所有数据来自同项目的 Python 取数脚本
 //       (`quota.1m.sh --json`)。
@@ -17,9 +17,9 @@ import Cocoa
 // MARK: - 配置
 
 /// 定位 quota.1m.sh。从可执行文件向上逐级查找，命中即停：
-/// - 源码树：`<仓库>/native/AI Quota Bar.app`，脚本在仓库根
+/// - 源码树：`<仓库>/native/Wane.app`，脚本在仓库根
 /// - Release zip：解压目录里 `.app` 与 `quota.1m.sh` 同级
-/// 都找不到时回退到环境变量 AI_QUOTA_BAR_HOME，再不行则交给 PATH。
+/// 都找不到时回退到环境变量 WANE_HOME，再不行则交给 PATH。
 private func locateScriptPath() -> String {
     if let execURL = Bundle.main.executableURL {
         var directory = execURL
@@ -33,7 +33,7 @@ private func locateScriptPath() -> String {
             }
         }
     }
-    if let env = ProcessInfo.processInfo.environment["AI_QUOTA_BAR_HOME"] {
+    if let env = ProcessInfo.processInfo.environment["WANE_HOME"] {
         let candidate = (env as NSString).appendingPathComponent("quota.1m.sh")
         if FileManager.default.fileExists(atPath: candidate) {
             return candidate
@@ -510,7 +510,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         guard let install = packagedInstallDirectory() else {
             offerReleasePage(
                 "无法自动安装",
-                "这一份不是 Release 解压目录（AI Quota Bar.app 与 quota.1m.sh 不在同一层）。没有替换任何文件。",
+                "这一份不是 Release 解压目录（Wane.app 与 quota.1m.sh 不在同一层）。没有替换任何文件。",
                 url: notice.url)
             return
         }

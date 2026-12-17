@@ -141,7 +141,7 @@ enum QuotaNotifier {
             }
             let proceed = confirm(
                 "允许额度预警通知",
-                "ChatGPT、Claude、Cursor、Antigravity 的用量达到设置里的预警或危险阈值，或者 DeepSeek 余额低于阈值时，会发一条系统通知。用的就是设置面板里的那些数字。同一阈值在同一次重置周期里只提醒一次。\n\n点「继续」后，系统会询问是否允许「AI Quota Bar」发送通知。",
+                "ChatGPT、Claude、Cursor、Antigravity 的用量达到设置里的预警或危险阈值，或者 DeepSeek 余额低于阈值时，会发一条系统通知。用的就是设置面板里的那些数字。同一阈值在同一次重置周期里只提醒一次。\n\n点「继续」后，系统会询问是否允许「Wane」发送通知。",
                 confirmTitle: "继续",
                 cancelTitle: "以后再说")
             if !proceed {
@@ -165,7 +165,7 @@ enum QuotaNotifier {
         if disk.permission.deniedExplained { return }
         let open = confirm(
             "需要打开通知权限",
-            "额度预警发不出去，是因为系统通知权限没开。请到「系统设置 → 通知 → AI Quota Bar」允许通知。菜单栏上的额度不受影响。",
+            "额度预警发不出去，是因为系统通知权限没开。请到「系统设置 → 通知 → Wane」允许通知。菜单栏上的额度不受影响。",
             confirmTitle: "打开系统设置",
             cancelTitle: "以后再说")
         disk.permission.deniedExplained = true

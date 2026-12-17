@@ -154,7 +154,7 @@ enum ReleaseCheck {
               components.query == nil
         else { return nil }
         let path = components.path
-        let prefix = "/sanjings/ai-quota-bar/releases/tag/"
+        let prefix = "/sanjings/wane/releases/tag/"
         guard path.hasPrefix(prefix) else { return nil }
         let tag = String(path.dropFirst(prefix.count))
         guard !tag.isEmpty, !tag.contains("/"), !tag.contains("..") else { return nil }
@@ -172,7 +172,7 @@ enum ReleaseCheck {
               components.query == nil
         else { return nil }
         let path = components.path
-        let prefix = "/sanjings/ai-quota-bar/releases/download/"
+        let prefix = "/sanjings/wane/releases/download/"
         guard path.hasPrefix(prefix) else { return nil }
         let rest = path.dropFirst(prefix.count)
         let pieces = rest.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
@@ -182,8 +182,8 @@ enum ReleaseCheck {
         guard !tag.isEmpty, !tag.contains(".."), !name.contains(".."), !name.contains("/") else {
             return nil
         }
-        let isZip = name.hasPrefix("AI-Quota-Bar-") && name.hasSuffix("-macos.zip")
-        let isSha = name.hasPrefix("AI-Quota-Bar-") && name.hasSuffix("-macos.zip.sha256")
+        let isZip = name.hasPrefix("Wane-") && name.hasSuffix("-macos.zip")
+        let isSha = name.hasPrefix("Wane-") && name.hasSuffix("-macos.zip.sha256")
         guard isZip || isSha else { return nil }
         return components.url
     }
@@ -198,7 +198,7 @@ enum ReleaseCheck {
         guard resolved.deletingLastPathComponent().lastPathComponent.hasPrefix("quota-staged-") else {
             return nil
         }
-        let binary = resolved.appendingPathComponent("AI Quota Bar.app/Contents/MacOS/ai-quota-bar").path
+        let binary = resolved.appendingPathComponent("Wane.app/Contents/MacOS/wane").path
         guard FileManager.default.fileExists(atPath: binary) else { return nil }
         return resolved
     }

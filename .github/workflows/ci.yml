@@ -139,7 +139,7 @@ jobs:
           with Path("native/Info.plist").open("rb") as handle:
               info = plistlib.load(handle)
           expected = {
-              "CFBundleExecutable": "ai-quota-bar",
+              "CFBundleExecutable": "wane",
               "CFBundlePackageType": "APPL",
           }
           for key, value in expected.items():

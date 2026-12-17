@@ -65,6 +65,7 @@ jobs:
           required=(
             ./quota.1m.sh
             ./scripts/cursor-token.sh
+            ./scripts/install.sh
             ./native/build.sh
             ./native/package.sh
           )

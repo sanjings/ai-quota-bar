@@ -37,6 +37,35 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 仓库已由 `ai-quota-bar` 更名为 `wane`（旧链接自动跳转）。v0.3.0 及更早版本内置的「允许立即安装」下载路径写死旧仓库名而失效，请到 Release 页面手动下载新包。
 
+### 一行安装
+
+在终端执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash
+```
+
+脚本会查询[最新正式 Release](https://github.com/sanjings/wane/releases/latest)（不含预发布和草稿），下载 `Wane-<版本>-macos.zip` 与同名 `.sha256`，校验通过后解压到 `~/Applications/Wane/`，去掉隔离属性并打开 `Wane.app`。重复安装或升级会替换 `~/Applications/Wane/` 里的程序文件，但保留同目录的 `config.json` 与 `cache/`。校验不匹配、下载失败或 zip 结构异常时会给出错误提示并以非 0 退出，不改动现有安装。
+
+可以用参数或环境变量指定安装目录和版本，或使用本地 zip 离线安装：
+
+| 参数 | 环境变量 | 说明 |
+|---|---|---|
+| `--install-dir DIR` | `WANE_INSTALL_DIR` | 安装目录，默认 `~/Applications/Wane` |
+| `--version VERSION` | `WANE_VERSION` | 指定正式版本，如 `0.4.0` 或 `v0.4.0`；默认最新正式 Release |
+| `--zip FILE` | `WANE_ZIP` | 使用本地 zip 替代在线下载，默认找同名 `.sha256` |
+| `--sha256 FILE` | `WANE_SHA256` | 指定本地校验文件，配合 `--zip` 使用 |
+| `--no-open` | `WANE_NO_OPEN=1` | 安装后不自动打开 `Wane.app` |
+
+通过管道执行时参数用 `bash -s --` 传入；已经克隆仓库也可以直接运行 `bash scripts/install.sh`。例如：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash -s -- --install-dir "$HOME/Applications/Wane"
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash -s -- --zip ./Wane-0.3.0-macos.zip
+```
+
+### 手动安装（备选）
+
 可下载的预编译包见 [最新 Release](https://github.com/sanjings/wane/releases/latest)。`v0.2.1` 是第一个带设置面板、完整自动更新、额度通知和 Claude 的预编译包。[v0.1.0](https://github.com/sanjings/wane/releases/tag/v0.1.0) 只有源码包，[v0.2.0-rc.1](https://github.com/sanjings/wane/releases/tag/v0.2.0-rc.1) 是预发布，都不是当前下载入口。正式版 `v0.2.0` 已经发布。
 
 zip 里是 ad-hoc 签名的 `Wane.app`，以及同层的 `quota.1m.sh`、`lib/report.py`、`lib/notify.py`、`lib/release_check.py`、`config.json`，还有 `INSTALL.txt`。菜单栏程序负责显示和系统通知，取数仍由这些脚本完成。`lib/notify.py` 决定这一轮要不要发额度预警。`lib/release_check.py` 用来询问有没有新版本；设置里打开「允许立即安装」后，也用它下载并校验安装包。按下面的顺序安装即可；zip 里的 `INSTALL.txt` 是同一套说明的短版。
@@ -412,7 +441,8 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
   ├── config.example.json      # 配置模板（进仓库）。安装包里会放成 config.json
   ├── config.json              # 本机配置（git 忽略，设置面板写这里）
   ├── scripts/
-  │   └── cursor-token.sh      # 交互式配置 Cursor token 到 Keychain（含验证）
+  │   ├── cursor-token.sh      # 交互式配置 Cursor token 到 Keychain（含验证）
+  │   └── install.sh           # 一行安装脚本：从 Release 下载、校验并安装到 ~/Applications/Wane/
   ├── cache/state.json         # 运行时缓存（失败时降级显示用，git 忽略）
   ├── cache/notify-ledger.json # 已发过的额度通知（git 忽略，不含凭证）
   ├── native/                  # 原生 App

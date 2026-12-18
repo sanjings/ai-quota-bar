@@ -72,6 +72,15 @@ fail() {
   exit 1
 }
 
+# 判断目录是否是完整的 Wane 安装：只有四项齐全才允许覆盖非空目录。
+is_complete_wane_install() {
+  local dir="$1"
+  [[ -x "$dir/Wane.app/Contents/MacOS/wane" ]] \
+    && [[ -f "$dir/Wane.app/Contents/Info.plist" ]] \
+    && [[ -x "$dir/quota.1m.sh" ]] \
+    && [[ -f "$dir/lib/report.py" ]]
+}
+
 cleanup() {
   if [[ "$KEEP_WORK" == "0" && -n "$WORK" && -d "$WORK" ]]; then
     rm -rf "$WORK" 2>/dev/null || true
@@ -167,10 +176,8 @@ if [[ -d "$INSTALL_DIR" ]]; then
   shopt -s dotglob nullglob
   existing_entries=("$INSTALL_DIR"/*)
   shopt -u dotglob nullglob
-  if [[ ${#existing_entries[@]} -gt 0 ]] \
-      && [[ ! -d "$INSTALL_DIR/Wane.app" ]] \
-      && [[ ! -f "$INSTALL_DIR/quota.1m.sh" ]]; then
-    fail "安装目录非空且无法确认是 Wane 旧安装：${INSTALL_DIR}。现有内容未被改动。"
+  if [[ ${#existing_entries[@]} -gt 0 ]] && ! is_complete_wane_install "$INSTALL_DIR"; then
+    fail "安装目录非空且不是完整的 Wane 安装（需要 Wane.app/Contents/MacOS/wane、Wane.app/Contents/Info.plist、quota.1m.sh 和 lib/report.py）：${INSTALL_DIR}。现有内容未被改动。"
   fi
 fi
 if [[ -n "$SHA_PATH" && -z "$ZIP_PATH" ]]; then

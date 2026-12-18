@@ -24,7 +24,7 @@
 | Grok Bot 周额度 | `https://api2.cursor.sh/...GetSandUsageStatus` | 同一份 Cursor Bearer token | 与 Cursor 同一轮刷新（有缓存）。账号没有这笔额度时菜单不显示 |
 | DeepSeek | `https://api.deepseek.com/user/balance` | 你自己配置的 API Key | 每 5 分钟（有缓存） |
 | Claude 订阅用量 | `https://claude.ai/api/organizations`，然后 `https://claude.ai/api/organizations/{uuid}/usage` | 你自己配置的 `sessionKey`（Cookie，只发这一条） | 每 5 分钟（有缓存）。请求头还有 `Accept: application/json` 和 `User-Agent: Wane` |
-| Command Code 额度 | `https://api.commandcode.ai/v1/billing/credits` 与 `https://api.commandcode.ai/v1/billing/subscriptions`（只读 GET） | 你自己配置的 Command Code API Key（默认 service `commandcode-api-key`），请求头 `Authorization: Bearer <key>`、`Accept: application/json`、`User-Agent: Wane/0.4.1` | 仅在启用且配置 Key 时；每 5 分钟（有缓存）。菜单栏列标题显示 `CommandCode`（详情/设置仍为 `Command Code`）；5 小时窗口有效 `used=0` 且 `resetAt=0`/缺失时显示 0.0% 且不显示重置时间，`resetAt` 过期且 `used>0` 不展示旧值。不调用 `/v1/usage/summary`，无需 `orgId`/`whoami`；不读取 CLI 登录文件。核心路径、字段、认证头与错误体已用授权 Key 只读核对通过（urllib 默认 UA 会被 Cloudflare 403，必须固定自定义 UA）；取消状态不影响月结时间显示，真实 Keychain/真机 UI/通知待真机验证 |
+| Command Code 额度 | `https://api.commandcode.ai/v1/billing/credits` 与 `https://api.commandcode.ai/v1/billing/subscriptions`（只读 GET） | 你自己配置的 Command Code API Key（默认 service `commandcode-api-key`），请求头 `Authorization: Bearer <key>`、`Accept: application/json`、`User-Agent: Wane/0.4.1` | 仅在启用且配置 Key 时；每 5 分钟（有缓存）。菜单栏列标题显示 `CommandCode`（详情/设置仍为 `Command Code`，详情窗口标签为「5小时额度」「周额度」）；5 小时或周窗口有效 `used=0` 且 `resetAt=0`/缺失时显示 0.0% 且不显示重置时间，`resetAt` 过期且 `used>0` 不展示旧值。不调用 `/v1/usage/summary`，无需 `orgId`/`whoami`；不读取 CLI 登录文件。核心路径、字段、认证头与错误体已用授权 Key 只读核对通过（urllib 默认 UA 会被 Cloudflare 403，必须固定自定义 UA）；取消状态不影响月结时间显示，真实 Keychain/真机 UI/通知待真机验证 |
 | ChatGPT | **不联网** | — | 每 60 秒读一次本地文件 |
 | Antigravity | 本机官方 `agy --print /usage --output-format json` | 不读 OAuth，不自己请求 Google。登录和出站都在官方 Antigravity CLI 里。未登录时官方命令打出的登录链接不保存 | 每 5 分钟一次。登录项 PATH 找不到时再查 `~/.local/bin` 和 Homebrew。未登录马上结束该进程。超时 30 秒。未登录、超时或没有额度都等 5 分钟再试 |
 | 版本检查 | `https://api.github.com/repos/sanjings/wane/releases/latest` | 不带凭证。请求头是 Accept、User-Agent（`Wane`）和 GitHub API 版本 | 启动时一次，之后每 6 小时。失败则跳过，不弹窗 |
@@ -52,7 +52,7 @@ Command Code 的 API Key 只用于访问其只读计费接口；请求固定带 
 ## 已知边界与风险
 
 - **未公开接口**：Cursor、ChatGPT 与 Claude 订阅用量的数据来自未公开端点或本地文件格式，
-  Command Code 的路径、字段、认证头与错误体已由项目方用 owner 授权 Key 只读核对通过（需固定自定义 User-Agent，无需 `orgId`/`whoami`）；菜单栏标题 `CommandCode`，5 小时无活跃窗口（有效 `used=0`、`resetAt=0`/缺失）显示 0.0% 且不显示重置时间，过期且 `used>0` 不展示旧值；取消状态不影响月结时间显示，真实 Keychain / 真机 UI / 通知待真机验证；
+  Command Code 的路径、字段、认证头与错误体已由项目方用 owner 授权 Key 只读核对通过（需固定自定义 User-Agent，无需 `orgId`/`whoami`）；菜单栏标题 `CommandCode`，详情窗口标签为「5小时额度」「周额度」，5 小时或周窗口无活跃窗口（有效 `used=0`、`resetAt=0`/缺失）显示 0.0% 且不显示重置时间，过期且 `used>0` 不展示旧值；取消状态不影响月结时间显示，真实 Keychain / 真机 UI / 通知待真机验证；
   套餐月度上限表来自官方 CLI v1.96.2 并需随官方调整维护；
   可能随时变更导致失效。Claude 这一列读的是用量页的已用百分比，不是官方 Admin API，也没有剩余余额。
   这类用法是否被服务条款允许，请自行判断——

@@ -1,5 +1,9 @@
 # Wane
 
+![Wane 菜单栏与下拉详情预览](docs/preview.png)
+
+上图由应用现有 Swift UI 离屏渲染，数值为合成演示数据（ChatGPT 42%、Claude 28%、Cursor 61%、DeepSeek ¥88.60），不读取真实额度或账户。
+
 Watch your AI quotas wax and wane — right from the macOS menu bar.
 
 在 macOS 菜单栏查看 ChatGPT、Claude、Cursor、DeepSeek 等 AI 额度与余额。
@@ -462,12 +466,15 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
   │   ├── QuotaBarView.swift   #   菜单栏自绘视图（外观参数在此）
   │   ├── TrendChartLayout.swift # 详情趋势行的迷你曲线几何（可单独自测）
   │   ├── make_icon.swift      #   App 图标生成器（代码绘制，可复现）
+  │   ├── make_preview.swift   #   README 预览图离屏渲染器（合成数据，仅 -D PREVIEW 编译）
   │   ├── AppIcon.iconset/     #   图标中间产物（git 忽略，make_icon 生成）
   │   ├── AppIcon.icns         #   构建用图标（iconutil 生成，git 忽略）
   │   ├── Info.plist           #   LSUIElement=1（无 Dock 图标）；最低系统 12.0
   │   ├── build.sh             #   编译 + 打包（拷贝已有的 AppIcon.icns，不负责生成）
   │   ├── package.sh           #   生成 Release zip（图标 + build.sh + 同层脚本）
   │   └── Wane.app           #   应用本体（构建产物，git 忽略）
+  ├── docs/
+  │   └── preview.png          #   README 2x 产品预览（离屏渲染，合成演示数据）
   ├── SECURITY.md              # 凭证处理与数据流向声明
   └── README.md                # 本文件
   ```
@@ -492,6 +499,8 @@ bash native/build.sh
 
 **修改通知权限引导** → 改 `native/QuotaNotifier.swift`，然后 `bash native/build.sh`。
 
+**重新生成 README 预览图** → 改 `native/make_preview.swift`（只用完全合成的演示数据），在仓库根目录按该文件头的 `swiftc -O -D PREVIEW` 命令编译后运行，输出到 `docs/preview.png`。离屏渲染，不启动 App，也不创建真实菜单栏项。
+
 **重新生成图标** → 改 `native/make_icon.swift`（深色 squircle、白色月牙与光晕参数在文件里），然后在仓库根目录执行与「快速开始」相同的三步。`build.sh` 不会调用 `iconutil`，只拷贝已经生成的 `native/AppIcon.icns`：
 
 ```bash
@@ -515,11 +524,12 @@ security delete-generic-password -s claude-session-key    # 若配置过 Claude 
 
 ## 持续集成
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `ubuntu-latest` 上跑。当前只做三项检查：Python 编译检查（`py_compile`）、shell 语法检查（`bash -n`），以及 macOS 应用源文件和 `Info.plist` 的结构检查。
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `ubuntu-latest` 和 `macos-latest` 两个 runner 上跑。`push` 到任意分支，以及目标为 `main` 的 `pull_request`，都会触发这两个任务。
 
-菜单栏应用是 Swift，依赖 Xcode 和 macOS SDK。这条流水线故意不完整编译它，也不运行 `native/build.sh`。一次绿色的 CI 只说明上面三项通过，并不表示 macOS 构建已经验证过。本机仍按「快速开始」在 macOS 上编译。
+- `ubuntu-latest`：Python 编译检查（`py_compile`）、shell 语法检查（`bash -n`），以及 macOS 应用源文件和 `Info.plist` 的结构检查。
+- `macos-latest`：在干净检出上按「快速开始」先生成 `native/AppIcon.icns`，再执行 `bash native/build.sh` 真实编译并校验 `Wane.app`；随后运行全部 Swift 自测（`MenuDetailLayout`、`SettingsConfig`、`SettingsFormLayout`、`OnboardingGuide`、`TrendChartLayout`）和 `lib/release_check.py`、`lib/report.py`、`lib/notify.py` 的 Python 自测。
 
-打版本 tag 时另有一条流水线：[`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `macos-latest` 上执行 `bash native/package.sh`，把 zip 挂到同名 Release。它不替代上面的 ubuntu 检查。
+打版本 tag 时另有一条流水线：[`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `macos-latest` 上执行 `bash native/package.sh`，把 zip 挂到同名 Release。它不替代上面的 CI 检查。
 
 ---
 

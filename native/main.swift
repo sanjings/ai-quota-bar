@@ -1257,10 +1257,25 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 }
 
+#if PREVIEW
+extension QuotaBarApp {
+    static func previewMenu(payloadJSON: String, target: QuotaBarApp) -> NSMenu? {
+        guard let data = payloadJSON.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data)
+        else { return nil }
+        return buildMenu(payload, target: target)
+    }
+}
+#endif
+
 // MARK: - 入口
 
+#if PREVIEW
+PreviewMain.run()
+#else
 let application = NSApplication.shared
 let appDelegate = QuotaBarApp()
 application.delegate = appDelegate
 application.setActivationPolicy(.accessory)
 application.run()
+#endif

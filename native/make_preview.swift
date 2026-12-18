@@ -432,15 +432,10 @@ private enum CommandCodeShots {
     private static func commandCodeDetailPayload() -> [String: Any] {
         let menu: [[String: Any]] = [
             sectionTitle("Command Code"),
-            metricRow("5小时额度", 42.0, tone: "ok"),
-            note("\t重置时间  12/18 18:00 · 4 小时 19 分钟"),
-            trendRow(
-                "本窗口够用",
-                values: [18, 20, 21, 23, 26, 29, 33, 36, 39, 42],
-                tone: "ok"),
-            metricRow("每周额度", 34.0, tone: "ok"),
+            metricRow("5小时额度", 0.0, tone: "ok"),
+            metricRow("每周额度", 27.8, tone: "ok"),
             note("\t重置时间  12/22 09:00 · 3 天 19 小时"),
-            metricRow("月度额度", 16.0, tone: "ok"),
+            metricRow("月度额度", 16.7, tone: "ok"),
             note("\t月结时间  01/08 00:00 · 20 天 14 小时"),
             separator(),
             [
@@ -639,7 +634,7 @@ private enum CommandCodeShots {
             QuotaColumn(label: "Claude", value: "28%\(thinSpace)/\(thinSpace)46%"),
             QuotaColumn(label: "Cursor", value: "61%\(thinSpace)/\(thinSpace)24%"),
             QuotaColumn(label: "DeepSeek", value: "¥88.60"),
-            QuotaColumn(label: "Command Code", value: "12%\(thinSpace)/\(thinSpace)34%"),
+            QuotaColumn(label: "CommandCode", value: "0%\(thinSpace)/\(thinSpace)28%"),
         ]
         let barView = QuotaBarView()
         barView.content = .columns(columns)

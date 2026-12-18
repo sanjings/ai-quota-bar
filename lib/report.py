@@ -1027,8 +1027,9 @@ def _parse_commandcode_monthly(credits, subscription, now):
                 "exceeded": pct >= 100.0,
                 "planId": plan_key,
             }
-            # 订阅周期结束时间只在 active 且为有效未来时间时作为月度重置时间；
-            # 缺失、无法解析或已过期都不展示，也不编造。
+            # 订阅周期结束时间只在 active 且为有效未来时间时作为月度「月结时间」；
+            # 它是当前订阅周期的结束/月结时刻，不声称下一次一定重置；缺失、
+            # 无法解析或已过期都不展示，也不编造。
             period_end = parse_time(subscription.get("currentPeriodEnd"))
             if period_end > now:
                 entry["resetsAt"] = period_end
@@ -2927,8 +2928,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     def note(title, tone="secondary"):
         return item(title, tone=tone, style="note", size=12, tabs=[LABEL_TAB])
 
-    def reset_time_row(resets_at):
-        return note("\t重置时间  %s · %s" % (
+    def reset_time_row(resets_at, label="重置时间"):
+        return note("\t%s  %s · %s" % (
+            label,
             fmt_clock(resets_at),
             countdown(resets_at * 1000, with_minutes=False)))
 
@@ -3272,7 +3274,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     if isinstance(monthly, dict) and monthly.get("kind") == "percent":
                         monthly_reset = _finite_number(monthly.get("resetsAt"))
                         if monthly_reset is not None and monthly_reset > time.time():
-                            menu.append(reset_time_row(monthly_reset))
+                            menu.append(reset_time_row(
+                                monthly_reset, label="月结时间"))
 
     menu = []
     for key in order:
@@ -5200,7 +5203,7 @@ def _expect_commandcode(expect):
            and parsed["monthly"].get("exceeded") is False
            and parsed["monthly"].get("planId") == "individual-go-v1"
            and abs(parsed["monthly"].get("resetsAt", 0) - period_end_ts) < 0.01,
-           "真实结构/individual-go-v1 月度百分比或 ISO-8601 重置时间不对：%r" % (
+           "真实结构/individual-go-v1 月度百分比或 ISO-8601 月结时间不对：%r" % (
                parsed.get("monthly"),))
 
     # Studio 公式：plan cap 与当前 monthly 取较大值作池，购入/赠送都计入。
@@ -5214,7 +5217,7 @@ def _expect_commandcode(expect):
     expect(studio["monthly"]["kind"] == "percent"
            and abs(studio["monthly"]["pct"] - (1 - 60.0 / 71.2) * 100) < 1e-6
            and abs(studio["monthly"].get("resetsAt", 0) - (now + 86400)) < 0.01,
-           "购入 credits 应同时计入上限和剩余，active 应带重置时间：%r" % (
+           "购入 credits 应同时计入上限和剩余，active 应带月结时间：%r" % (
                studio["monthly"],))
     over_plan = parse_commandcode({
         "monthlyCredits": 12, "purchasedCredits": 0, "freeCredits": 0,
@@ -5223,7 +5226,7 @@ def _expect_commandcode(expect):
     expect(over_plan["monthly"]["kind"] == "percent"
            and over_plan["monthly"]["pct"] == 0.0
            and "resetsAt" not in over_plan["monthly"],
-           "monthlyCredits 高于套餐上限时池子应取较大值，缺 currentPeriodEnd 不显示重置时间：%r"
+           "monthlyCredits 高于套餐上限时池子应取较大值，缺 currentPeriodEnd 不显示月结时间：%r"
            % (over_plan["monthly"],))
     no_plan = parse_commandcode({
         "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
@@ -5238,7 +5241,7 @@ def _expect_commandcode(expect):
     }, {"planId": "individual-go", "status": "canceled",
         "currentPeriodEnd": (now + 86400) * 1000}, now=now)
     expect(inactive["monthly"] == {"kind": "balance", "remaining": 7.5},
-           "非 active 订阅应回退月度余额且不带重置时间：%r" % (inactive["monthly"],))
+           "非 active 订阅应回退月度余额且不带月结时间：%r" % (inactive["monthly"],))
     missing_sub = parse_commandcode({
         "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
         "windowLimits": {},
@@ -5253,7 +5256,7 @@ def _expect_commandcode(expect):
            and "resetsAt" not in missing_purchased["monthly"],
            "字段缺失应回退月度余额而不是编造：%r" % (missing_purchased["monthly"],))
 
-    # currentPeriodEnd 无法解析、已过期或等于 now 时不生成月度重置时间，
+    # currentPeriodEnd 无法解析、已过期或等于 now 时不生成月度月结时间，
     # 但仍按 active + 套餐表展示 Form A 百分比。
     base_monthly = {
         "monthlyCredits": 5, "purchasedCredits": 0, "freeCredits": 0,
@@ -5267,7 +5270,7 @@ def _expect_commandcode(expect):
             now=now)
         expect(no_reset["monthly"]["kind"] == "percent"
                and "resetsAt" not in no_reset["monthly"],
-               "无法解析/已过期 currentPeriodEnd 不应显示重置时间：%r"
+               "无法解析/已过期 currentPeriodEnd 不应显示月结时间：%r"
                % (no_reset["monthly"],))
     exact_now = int(now)
     equal_reset = parse_commandcode(
@@ -5277,10 +5280,10 @@ def _expect_commandcode(expect):
         now=exact_now)
     expect(equal_reset["monthly"]["kind"] == "percent"
            and "resetsAt" not in equal_reset["monthly"],
-           "currentPeriodEnd 等于 now 不应显示重置时间：%r"
+           "currentPeriodEnd 等于 now 不应显示月结时间：%r"
            % (equal_reset["monthly"],))
 
-    # ISO-8601 常见形式：无毫秒 Z、时区偏移；过期/非法同样不显示重置时间。
+    # ISO-8601 常见形式：无毫秒 Z、时区偏移；过期/非法同样不显示月结时间。
     iso_end_ts = int(now) + 24 * 3600
     iso_no_ms = datetime.fromtimestamp(
         iso_end_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -5294,7 +5297,7 @@ def _expect_commandcode(expect):
             now=now)
         expect(iso_future["monthly"]["kind"] == "percent"
                and abs(iso_future["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
-               "ISO-8601 currentPeriodEnd 应解析为未来重置时间：%r / %r"
+               "ISO-8601 currentPeriodEnd 应解析为未来月结时间：%r / %r"
                % (iso_value, iso_future["monthly"]))
     iso_expired = datetime.fromtimestamp(
         int(now) - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -5306,10 +5309,10 @@ def _expect_commandcode(expect):
             now=now)
         expect(iso_bad["monthly"]["kind"] == "percent"
                and "resetsAt" not in iso_bad["monthly"],
-               "过期/非法 ISO currentPeriodEnd 不应显示重置时间：%r / %r"
+               "过期/非法 ISO currentPeriodEnd 不应显示月结时间：%r / %r"
                % (iso_value, iso_bad["monthly"]))
 
-    # 取消相关字段存在时不改变当前规则：仍按 active + 有效未来 currentPeriodEnd 展示。
+    # 取消相关字段存在时不改变当前规则：仍按 active + 有效未来 currentPeriodEnd 展示月结时间。
     cancel_fields = parse_commandcode(
         base_monthly,
         {"planId": "individual-go-v1", "status": "active",
@@ -5320,7 +5323,7 @@ def _expect_commandcode(expect):
         now=now)
     expect(cancel_fields["monthly"]["kind"] == "percent"
            and abs(cancel_fields["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
-           "取消相关字段不应隐藏 active + 未来 currentPeriodEnd：%r"
+           "取消相关字段不应隐藏 active + 未来 currentPeriodEnd 月结时间：%r"
            % (cancel_fields["monthly"],))
     no_monthly = parse_commandcode({
         "windowLimits": {"fiveHour": {"used": 1, "cap": 2, "resetAt": future * 1000}},
@@ -5526,9 +5529,11 @@ def _expect_commandcode(expect):
            and "\t每周额度\t34.0%" in texts
            and texts.index("\t5小时额度\t12.0%") < texts.index("\t每周额度\t34.0%"),
            "详情顺序或标签不对：%r" % (texts,))
-    expect(sum("重置时间" in text for text in texts) == 3
+    expect(sum("重置时间" in text for text in texts) == 2
+           and sum("月结时间" in text for text in texts) == 1
            and sum("月度额度" in text for text in texts) == 1,
-           "5 小时 / 每周 / active Form A 月度都应展示重置时间：%r" % (texts,))
+           "5 小时 / 每周应展示重置时间，active Form A 月度应展示月结时间：%r"
+           % (texts,))
     monthly_rows = [entry for entry in cc_section if "月度额度" in _menu_text(entry)]
     monthly_index = next(
         (i for i, entry in enumerate(cc_section) if "月度额度" in _menu_text(entry)),
@@ -5538,13 +5543,13 @@ def _expect_commandcode(expect):
            and "16.7%" in _menu_text(monthly_rows[0]),
            "月度额度 Form A 应显示百分比与进度：%r" % (monthly_rows,))
     expect(monthly_index >= 0 and monthly_index + 1 < len(cc_section)
-           and _menu_text(cc_section[monthly_index + 1]).startswith("\t重置时间  ")
+           and _menu_text(cc_section[monthly_index + 1]).startswith("\t月结时间  ")
            and " · " in _menu_text(cc_section[monthly_index + 1])
            and cc_section[monthly_index + 1].get("style") == "note"
            and cc_section[monthly_index + 1].get("size") == 12
            and all(seg.get("tone") == "secondary"
                    for seg in cc_section[monthly_index + 1].get("segments") or []),
-           "月度 Form A 重置时间应紧跟月度额度行且格式与窗口一致：%r"
+           "月度 Form A 月结时间应紧跟月度额度行且格式与窗口一致：%r"
            % (cc_section[monthly_index:monthly_index + 3],))
     expect(not any("预计剩余" in text or "本窗口够用" in text or "额度已用尽" in text
                    for text in texts),
@@ -5600,10 +5605,12 @@ def _expect_commandcode(expect):
         if 0 <= balance_index < len(exceed_payload["menu"]) - 1 else {})
     expect(balance_index >= 0
            and "重置时间" not in _menu_text(next_after_balance)
+           and "月结时间" not in _menu_text(next_after_balance)
            and sum("重置时间" in _menu_text(e) for e in exceed_payload["menu"]) == 1
+           and "月结时间" not in exceed_blob
            and not any("预计剩余" in _menu_text(e) or "本窗口够用" in _menu_text(e)
                        for e in exceed_payload["menu"]),
-           "月度余额不显示重置时间或趋势（仅 5 小时窗口有重置时间）：%s" % exceed_blob)
+           "月度余额不显示月结时间或趋势（仅 5 小时窗口有重置时间）：%s" % exceed_blob)
 
     # 只有月度且没有可展示窗口：菜单占位 --，详情只显示月度；全部缺失失败。
     only_month = parse_commandcode({
@@ -5623,11 +5630,11 @@ def _expect_commandcode(expect):
            "没有可展示窗口时菜单应占位 --：%r" % (only_col,))
     only_blob = _menu_blob(only_payload)
     expect("月度余额" in only_blob and "3.25" in only_blob
-           and "重置时间" not in only_blob
+           and "重置时间" not in only_blob and "月结时间" not in only_blob
            and "5小时额度" not in only_blob and "每周额度" not in only_blob,
-           "只有月度余额时详情不对且不应有重置时间：%s" % only_blob)
+           "只有月度余额时详情不对且不应有重置/月结时间：%s" % only_blob)
 
-    # active Form A 但 currentPeriodEnd 缺失/已过期：仍显示月度额度，不显示重置时间。
+    # active Form A 但 currentPeriodEnd 缺失/已过期：仍显示月度额度，不显示月结时间。
     no_reset_month = parse_commandcode({
         "monthlyCredits": 8.0, "purchasedCredits": 0, "freeCredits": 0,
         "windowLimits": {},
@@ -5639,11 +5646,53 @@ def _expect_commandcode(expect):
         None, None, False, None, None, False, commandcode=no_reset_month)
     no_reset_blob = _menu_blob(no_reset_payload)
     expect("月度额度" in no_reset_blob and "20.0%" in no_reset_blob
-           and "重置时间" not in no_reset_blob
+           and "重置时间" not in no_reset_blob and "月结时间" not in no_reset_blob
            and not any("预计剩余" in _menu_text(e) or "本窗口够用" in _menu_text(e)
                        for e in no_reset_payload["menu"]),
            "Form A 缺少有效未来 currentPeriodEnd 时只显示月度行与百分比：%s"
            % no_reset_blob)
+
+    # ISO-8601 字符串在详情中的月结时间渲染：未来显示，缺失/无效/过期不显示。
+    iso_future_end = datetime.fromtimestamp(
+        int(now) + 20 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    iso_future_month = parse_commandcode({
+        "credits": {"monthlyCredits": 8.3308, "purchasedCredits": 0,
+                    "freeCredits": 0},
+        "windowLimits": {},
+    }, {"success": True, "data": {
+        "status": "active", "planId": "individual-go-v1",
+        "currentPeriodEnd": iso_future_end,
+    }}, now=now)
+    iso_future_month.update({"ts": now, "credId": "cid"})
+    iso_future_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=iso_future_month)
+    iso_future_blob = _menu_blob(iso_future_payload)
+    expect("月度额度" in iso_future_blob and "16.7%" in iso_future_blob
+           and "\t月结时间  " in iso_future_blob
+           and "重置时间" not in iso_future_blob,
+           "ISO-8601 未来 currentPeriodEnd 应显示月结时间：%s" % iso_future_blob)
+    iso_expired_end = datetime.fromtimestamp(
+        int(now) - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    for bad_end in (None, "not-a-date", iso_expired_end):
+        iso_bad_month = parse_commandcode({
+            "credits": {"monthlyCredits": 8.3308, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {},
+        }, {"success": True, "data": {
+            "status": "active", "planId": "individual-go-v1",
+            "currentPeriodEnd": bad_end,
+        }}, now=now)
+        iso_bad_month.update({"ts": now, "credId": "cid"})
+        iso_bad_payload = build_payload(
+            cfg, None, None, False, None, None, False, None, None, False,
+            None, None, False, None, None, False, commandcode=iso_bad_month)
+        iso_bad_blob = _menu_blob(iso_bad_payload)
+        expect("月度额度" in iso_bad_blob
+               and "月结时间" not in iso_bad_blob
+               and "重置时间" not in iso_bad_blob,
+               "缺失/无效/过期 ISO currentPeriodEnd 不应显示月结时间：%r / %s"
+               % (bad_end, iso_bad_blob))
 
     missing_cred = build_payload(
         cfg, None, None, False, None, None, False, None, None, False,

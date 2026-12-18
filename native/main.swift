@@ -415,17 +415,17 @@ private final class MenuTrendRowView: MenuInfoRowView {
                 path.line(to: location)
             }
         }
-        path.lineWidth = 1.5
+        path.lineWidth = 2.0
         path.lineJoinStyle = .round
         path.lineCapStyle = .round
         stroke.setStroke()
         path.stroke()
         if let last = points.last {
             let dot = NSRect(
-                x: originX + CGFloat(last.x) - 1.5,
-                y: originY + CGFloat(last.y) - 1.5,
-                width: 3,
-                height: 3)
+                x: originX + CGFloat(last.x) - 1.75,
+                y: originY + CGFloat(last.y) - 1.75,
+                width: 3.5,
+                height: 3.5)
             stroke.setFill()
             NSBezierPath(ovalIn: dot).fill()
         }

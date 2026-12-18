@@ -98,6 +98,8 @@ jobs:
               Path("native/main.swift"),
               Path("native/MenuDetailLayout.swift"),
               Path("native/MenuDetailLayoutSelfTest.swift"),
+              Path("native/TrendChartLayout.swift"),
+              Path("native/TrendChartLayoutSelfTest.swift"),
               Path("native/QuotaBarView.swift"),
               Path("native/UpdateCheck.swift"),
               Path("native/SettingsConfig.swift"),
@@ -122,7 +124,7 @@ jobs:
           build = Path("native/build.sh").read_text(encoding="utf-8")
           if "swiftc" not in build:
               sys.exit("native/build.sh does not invoke swiftc")
-          for name in ("MenuDetailLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "OnboardingGuide.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
+          for name in ("MenuDetailLayout.swift", "TrendChartLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "OnboardingGuide.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
               if name not in build:
                   sys.exit(f"native/build.sh does not compile {name}")
           if "UserNotifications" not in build:
@@ -131,6 +133,8 @@ jobs:
               sys.exit("native/build.sh must not compile SettingsConfigSelfTest.swift")
           if "MenuDetailLayoutSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile MenuDetailLayoutSelfTest.swift")
+          if "TrendChartLayoutSelfTest.swift" in build:
+              sys.exit("native/build.sh must not compile TrendChartLayoutSelfTest.swift")
           if "SettingsFormLayoutSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile SettingsFormLayoutSelfTest.swift")
           if "OnboardingGuideSelfTest.swift" in build:

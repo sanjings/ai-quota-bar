@@ -75,12 +75,14 @@ CLAUDE_USAGE_URL = "https://claude.ai/api/organizations/%s/usage"
 CLAUDE_KEYCHAIN_SERVICE = "claude-session-key"
 CLAUDE_SESSION_PREFIX = "sk-ant-sid"
 
-# Command Code 只读用量接口。路径、字段、认证头与错误体均来自公开 Issue #68
-# 的约定与官方 CLI v1.96.2；真实接口仍待用授权 Key 只读核对（见 README）。
-# 仅调用 credits / subscriptions 两个 GET；whoami 只在核实必须获取 orgId 时才接入。
+# Command Code 只读用量接口。已用 owner 授权 Key 只读核对：
+# /v1/billing/credits 与 /v1/billing/subscriptions 可用，无需 orgId/whoami。
+# urllib 默认 User-Agent 会被 Cloudflare 返回 403，必须带固定自定义 UA。
+# 仅调用这两个 GET；whoami 未接入，usage summary 未获批准。
 COMMANDCODE_BASE_URL = "https://api.commandcode.ai"
 COMMANDCODE_CREDITS_URL = COMMANDCODE_BASE_URL + "/v1/billing/credits"
 COMMANDCODE_SUBSCRIPTIONS_URL = COMMANDCODE_BASE_URL + "/v1/billing/subscriptions"
+COMMANDCODE_USER_AGENT = "Wane/0.4.1"
 COMMANDCODE_KEYCHAIN_SERVICE = "commandcode-api-key"
 # 官方 CLI v1.96.2 的 projectUsageView 内置套餐月度上限（credits）。
 # 这是官方 CLI 的硬编码表，不是接口下发字段；官方调整套餐时需要同步维护。
@@ -993,16 +995,20 @@ def _parse_commandcode_window(raw, now):
 
 
 def _parse_commandcode_monthly(credits, subscription, now):
-    monthly = _finite_number(credits.get("monthlyCredits"))
-    purchased = _finite_number(credits.get("purchasedCredits"))
-    free = _finite_number(credits.get("freeCredits"))
+    # 真实响应把额度字段放在顶层 credits 对象里；兼容旧的扁平 fixture。
+    values = credits.get("credits")
+    if not isinstance(values, dict):
+        values = credits
+    monthly = _finite_number(values.get("monthlyCredits"))
+    purchased = _finite_number(values.get("purchasedCredits"))
+    free = _finite_number(values.get("freeCredits"))
 
     def plan_id(value):
         if isinstance(value, str) and value.strip():
             return value.strip()
         return None
 
-    plan_raw = plan_id(subscription.get("planId")) or plan_id(credits.get("planId"))
+    plan_raw = plan_id(subscription.get("planId")) or plan_id(values.get("planId"))
     plan_key = plan_raw.lower() if plan_raw else None
     plan_cap = COMMANDCODE_PLAN_MONTHLY_CREDITS.get(plan_key) if plan_key else None
     status = str(subscription.get("status") or "").strip().lower()
@@ -1073,6 +1079,8 @@ def _commandcode_get(url, key):
     headers = {
         "Authorization": "Bearer " + key,
         "Accept": "application/json",
+        # 默认 Python-urllib UA 会被 Cloudflare 403，必须固定为应用 UA。
+        "User-Agent": COMMANDCODE_USER_AGENT,
     }
     try:
         return http_json(url, headers=headers)
@@ -5152,36 +5160,47 @@ def _expect_commandcode(expect):
 
     now = time.time()
     future = int(now + 7200)
+    period_start_ts = int(now - 86400)
+    period_end_ts = int(now + 20 * 86400)
     credits_fixture = {
-        "data": {
-            "monthlyCredits": 8.4,
+        "credits": {
+            "monthlyCredits": 8.3308,
             "purchasedCredits": 0,
             "freeCredits": 0,
-            "planId": "individual-go",
-            "windowLimits": {
-                "fiveHour": {"used": 12, "cap": 100, "exceeded": False,
-                             "resetAt": future * 1000},
-                "weekly": {"used": 34, "cap": 100, "exceeded": False,
-                           "resetAt": (future + 3600) * 1000},
-            },
+        },
+        "windowLimits": {
+            "fiveHour": {"used": 12, "cap": 100, "exceeded": False,
+                         "resetAt": future * 1000},
+            "weekly": {"used": 34, "cap": 100, "exceeded": False,
+                       "resetAt": (future + 3600) * 1000},
         },
     }
     subs_fixture = {
-        "data": {"planId": "individual-go", "status": "ACTIVE",
-                 "currentPeriodStart": (now - 86400) * 1000,
-                 "currentPeriodEnd": (now + 20 * 86400) * 1000},
+        "success": True,
+        "data": {
+            "status": "active",
+            "planId": "individual-go-v1",
+            "currentPeriodStart": datetime.fromtimestamp(
+                period_start_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "currentPeriodEnd": datetime.fromtimestamp(
+                period_end_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "cancelAtPeriodEnd": False,
+            "cancelAt": None,
+            "canceledAt": None,
+        },
     }
+    expected_monthly = (10.0 - 8.3308) / 10.0 * 100.0
     parsed = parse_commandcode(credits_fixture, subs_fixture, now=now)
     expect(parsed["fiveHour"]["pct"] == 12.0 and parsed["weekly"]["pct"] == 34.0,
            "5 小时 / 每周百分比不对：%r" % (parsed,))
     expect(parsed["fiveHour"]["resetsAt"] == future,
            "resetAt 毫秒应换算为秒：%r" % (parsed["fiveHour"],))
     expect(parsed["monthly"].get("kind") == "percent"
-           and abs(parsed["monthly"].get("pct", -1) - 16.0) < 1e-6
+           and abs(parsed["monthly"].get("pct", -1) - expected_monthly) < 1e-6
            and parsed["monthly"].get("exceeded") is False
-           and parsed["monthly"].get("planId") == "individual-go"
-           and abs(parsed["monthly"].get("resetsAt", 0) - (now + 20 * 86400)) < 0.01,
-           "Studio 口径月度百分比或 active(ACTIVE) 重置时间不对：%r" % (
+           and parsed["monthly"].get("planId") == "individual-go-v1"
+           and abs(parsed["monthly"].get("resetsAt", 0) - period_end_ts) < 0.01,
+           "真实结构/individual-go-v1 月度百分比或 ISO-8601 重置时间不对：%r" % (
                parsed.get("monthly"),))
 
     # Studio 公式：plan cap 与当前 monthly 取较大值作池，购入/赠送都计入。
@@ -5260,6 +5279,49 @@ def _expect_commandcode(expect):
            and "resetsAt" not in equal_reset["monthly"],
            "currentPeriodEnd 等于 now 不应显示重置时间：%r"
            % (equal_reset["monthly"],))
+
+    # ISO-8601 常见形式：无毫秒 Z、时区偏移；过期/非法同样不显示重置时间。
+    iso_end_ts = int(now) + 24 * 3600
+    iso_no_ms = datetime.fromtimestamp(
+        iso_end_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_offset = datetime.fromtimestamp(
+        iso_end_ts + 8 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    for iso_value in (iso_no_ms, iso_offset):
+        iso_future = parse_commandcode(
+            base_monthly,
+            {"planId": "individual-go-v1", "status": "active",
+             "currentPeriodEnd": iso_value},
+            now=now)
+        expect(iso_future["monthly"]["kind"] == "percent"
+               and abs(iso_future["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
+               "ISO-8601 currentPeriodEnd 应解析为未来重置时间：%r / %r"
+               % (iso_value, iso_future["monthly"]))
+    iso_expired = datetime.fromtimestamp(
+        int(now) - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    for iso_value in (iso_expired, "2027-13-40T99:99:99Z"):
+        iso_bad = parse_commandcode(
+            base_monthly,
+            {"planId": "individual-go-v1", "status": "active",
+             "currentPeriodEnd": iso_value},
+            now=now)
+        expect(iso_bad["monthly"]["kind"] == "percent"
+               and "resetsAt" not in iso_bad["monthly"],
+               "过期/非法 ISO currentPeriodEnd 不应显示重置时间：%r / %r"
+               % (iso_value, iso_bad["monthly"]))
+
+    # 取消相关字段存在时不改变当前规则：仍按 active + 有效未来 currentPeriodEnd 展示。
+    cancel_fields = parse_commandcode(
+        base_monthly,
+        {"planId": "individual-go-v1", "status": "active",
+         "currentPeriodEnd": iso_no_ms,
+         "cancelAtPeriodEnd": False,
+         "cancelAt": "2099-01-01T00:00:00.000Z",
+         "canceledAt": "2020-01-01T00:00:00.000Z"},
+        now=now)
+    expect(cancel_fields["monthly"]["kind"] == "percent"
+           and abs(cancel_fields["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
+           "取消相关字段不应隐藏 active + 未来 currentPeriodEnd：%r"
+           % (cancel_fields["monthly"],))
     no_monthly = parse_commandcode({
         "windowLimits": {"fiveHour": {"used": 1, "cap": 2, "resetAt": future * 1000}},
     }, {}, now=now)
@@ -5330,6 +5392,12 @@ def _expect_commandcode(expect):
                    == "Bearer cc-secret-key-value" and call[3] is None
                    for call in http_calls),
                "必须是只读 GET 且带 Bearer：%r" % (http_calls,))
+        expect(all(call[2].get("User-Agent") == COMMANDCODE_USER_AGENT
+                   and not str(call[2].get("User-Agent", "")).startswith("Python-urllib/")
+                   and "cc-secret-key-value" not in str(call[2].get("User-Agent", ""))
+                   for call in http_calls),
+               "Command Code 所有请求必须带固定自定义 User-Agent 且不泄露 Key：%r"
+               % ([call[2].get("User-Agent") for call in http_calls],))
         expect("cc-secret-key-value" not in json.dumps(fetched_cc),
                "取数结果不能包含密钥明文")
 
@@ -5355,7 +5423,7 @@ def _expect_commandcode(expect):
 
         globals()["http_json"] = fake_http_json
         verified = verify_commandcode_key("cc-secret-key-value")
-        expect(verified.get("ok") is True and "16.0%" in (verified.get("summary") or "")
+        expect(verified.get("ok") is True and "16.7%" in (verified.get("summary") or "")
                and "cc-secret-key-value" not in json.dumps(verified),
                "验证成功摘要不应回显密钥：%r" % (verified,))
         verified_bad = verify_commandcode_key(
@@ -5466,8 +5534,8 @@ def _expect_commandcode(expect):
         (i for i, entry in enumerate(cc_section) if "月度额度" in _menu_text(entry)),
         -1)
     expect(len(monthly_rows) == 1
-           and abs(float(monthly_rows[0].get("progress", -1)) - 16.0) < 1e-6
-           and "16.0%" in _menu_text(monthly_rows[0]),
+           and abs(float(monthly_rows[0].get("progress", -1)) - expected_monthly) < 1e-6
+           and "16.7%" in _menu_text(monthly_rows[0]),
            "月度额度 Form A 应显示百分比与进度：%r" % (monthly_rows,))
     expect(monthly_index >= 0 and monthly_index + 1 < len(cc_section)
            and _menu_text(cc_section[monthly_index + 1]).startswith("\t重置时间  ")

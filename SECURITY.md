@@ -24,7 +24,7 @@
 | Grok Bot 周额度 | `https://api2.cursor.sh/...GetSandUsageStatus` | 同一份 Cursor Bearer token | 与 Cursor 同一轮刷新（有缓存）。账号没有这笔额度时菜单不显示 |
 | DeepSeek | `https://api.deepseek.com/user/balance` | 你自己配置的 API Key | 每 5 分钟（有缓存） |
 | Claude 订阅用量 | `https://claude.ai/api/organizations`，然后 `https://claude.ai/api/organizations/{uuid}/usage` | 你自己配置的 `sessionKey`（Cookie，只发这一条） | 每 5 分钟（有缓存）。请求头还有 `Accept: application/json` 和 `User-Agent: Wane` |
-| Command Code 额度 | `https://api.commandcode.ai/v1/billing/credits` 与 `https://api.commandcode.ai/v1/billing/subscriptions`（只读 GET） | 你自己配置的 Command Code API Key（默认 service `commandcode-api-key`），请求头 `Authorization: Bearer <key>` | 仅在启用且配置 Key 时；每 5 分钟（有缓存）。不调用 `/v1/usage/summary`，当前不调用 `/v1/whoami`；不读取 CLI 登录文件。路径、字段、认证头与错误体**待真实接口只读核对** |
+| Command Code 额度 | `https://api.commandcode.ai/v1/billing/credits` 与 `https://api.commandcode.ai/v1/billing/subscriptions`（只读 GET） | 你自己配置的 Command Code API Key（默认 service `commandcode-api-key`），请求头 `Authorization: Bearer <key>` | 仅在启用且配置 Key 时；每 5 分钟（有缓存）。不调用 `/v1/usage/summary`，当前不调用 `/v1/whoami`；不读取 CLI 登录文件。路径、字段、认证头、错误体与 active/取消语义**待真实接口只读核对** |
 | ChatGPT | **不联网** | — | 每 60 秒读一次本地文件 |
 | Antigravity | 本机官方 `agy --print /usage --output-format json` | 不读 OAuth，不自己请求 Google。登录和出站都在官方 Antigravity CLI 里。未登录时官方命令打出的登录链接不保存 | 每 5 分钟一次。登录项 PATH 找不到时再查 `~/.local/bin` 和 Homebrew。未登录马上结束该进程。超时 30 秒。未登录、超时或没有额度都等 5 分钟再试 |
 | 版本检查 | `https://api.github.com/repos/sanjings/wane/releases/latest` | 不带凭证。请求头是 Accept、User-Agent（`Wane`）和 GitHub API 版本 | 启动时一次，之后每 6 小时。失败则跳过，不弹窗 |
@@ -52,7 +52,7 @@ Command Code 的 API Key 只用于访问其只读计费接口；校验失败或�
 ## 已知边界与风险
 
 - **未公开接口**：Cursor、ChatGPT 与 Claude 订阅用量的数据来自未公开端点或本地文件格式，
-  Command Code 的路径、字段、认证头与错误体也**待真实接口只读核对**（需要维护者授权 Key，由项目方协调），
+  Command Code 的路径、字段、认证头、错误体与 active/取消语义也**待真实接口只读核对**（需要维护者授权 Key，由项目方协调），
   套餐月度上限表来自官方 CLI v1.96.2 并需随官方调整维护；
   可能随时变更导致失效。Claude 这一列读的是用量页的已用百分比，不是官方 Admin API，也没有剩余余额。
   这类用法是否被服务条款允许，请自行判断——

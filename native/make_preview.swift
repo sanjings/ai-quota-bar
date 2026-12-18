@@ -441,6 +441,7 @@ private enum CommandCodeShots {
             metricRow("每周额度", 34.0, tone: "ok"),
             note("\t重置时间  12/22 09:00 · 3 天 19 小时"),
             metricRow("月度额度", 16.0, tone: "ok"),
+            note("\t重置时间  01/08 00:00 · 20 天 14 小时"),
             separator(),
             [
                 "kind": "item",

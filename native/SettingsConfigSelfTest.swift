@@ -1,6 +1,7 @@
 // 不编进 App。本机：
 // swiftc -parse-as-library -o /tmp/settings-config-test \
-//   native/SettingsConfig.swift native/SettingsConfigSelfTest.swift && /tmp/settings-config-test
+//   native/SettingsFormLayout.swift native/SettingsConfig.swift \
+//   native/SettingsConfigSelfTest.swift && /tmp/settings-config-test
 
 import Foundation
 

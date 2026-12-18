@@ -104,6 +104,8 @@ jobs:
               Path("native/SettingsConfigSelfTest.swift"),
               Path("native/SettingsFormLayout.swift"),
               Path("native/SettingsFormLayoutSelfTest.swift"),
+              Path("native/OnboardingGuide.swift"),
+              Path("native/OnboardingGuideSelfTest.swift"),
               Path("native/SettingsWindow.swift"),
               Path("native/QuotaNotifier.swift"),
               Path("native/make_icon.swift"),
@@ -120,7 +122,7 @@ jobs:
           build = Path("native/build.sh").read_text(encoding="utf-8")
           if "swiftc" not in build:
               sys.exit("native/build.sh does not invoke swiftc")
-          for name in ("MenuDetailLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
+          for name in ("MenuDetailLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "OnboardingGuide.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
               if name not in build:
                   sys.exit(f"native/build.sh does not compile {name}")
           if "UserNotifications" not in build:
@@ -131,6 +133,8 @@ jobs:
               sys.exit("native/build.sh must not compile MenuDetailLayoutSelfTest.swift")
           if "SettingsFormLayoutSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile SettingsFormLayoutSelfTest.swift")
+          if "OnboardingGuideSelfTest.swift" in build:
+              sys.exit("native/build.sh must not compile OnboardingGuideSelfTest.swift")
 
           package = Path("native/package.sh").read_text(encoding="utf-8")
           for token in ("build.sh", "ditto", "quota.1m.sh", "release_check.py", "notify.py"):

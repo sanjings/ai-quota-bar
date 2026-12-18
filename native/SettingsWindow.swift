@@ -12,6 +12,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let onCheckUpdate: (@escaping (String) -> Void) -> Void
     private let credentialStatus: (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus
     private let onConfigureCredential: (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
+    private let environmentStatus: (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus
+    private let initialGuideSource: OnboardingGuide.Source?
+    private let onboardingStore = OnboardingGuide.Store()
     private var controls: SettingsControls?
     private var formStack: NSStackView?
     private var formScroll: NSScrollView?
@@ -21,27 +24,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var credentialRows: [SettingsFormLayout.CredentialKind: CredentialSettingsRow] = [:]
     private var activeDeepSeekService = SettingsFormLayout.CredentialKind.deepseek.defaultService
     private var activeClaudeService = SettingsFormLayout.CredentialKind.claude.defaultService
+    private var guideInstalled = false
+    private var guideCard: GuideCardView?
+    private var guideContent: NSStackView?
+    private var guideSession: OnboardingGuide.Session?
+    private var guideNotice: String?
+    private var guideConfirmed: Set<OnboardingGuide.Source> = []
+    private var reopenGuideButton: NSButton?
     private var didScrollToStart = false
     private static var shared: SettingsWindowController?
 
     static func show(
         configPath: String,
+        initialGuideSource: OnboardingGuide.Source? = nil,
         onSaved: @escaping () -> Void,
         onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void,
         credentialStatus: @escaping (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus,
-        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
+        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void,
+        environmentStatus: @escaping (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus
     ) {
         if let existing = shared, existing.window?.isVisible == true {
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if let source = initialGuideSource {
+                existing.presentGuide(focus: source)
+            }
             return
         }
         let controller = SettingsWindowController(
             configPath: configPath,
+            initialGuideSource: initialGuideSource,
             onSaved: onSaved,
             onCheckUpdate: onCheckUpdate,
             credentialStatus: credentialStatus,
-            onConfigureCredential: onConfigureCredential)
+            onConfigureCredential: onConfigureCredential,
+            environmentStatus: environmentStatus)
         shared = controller
         controller.window?.center()
         controller.showWindow(nil)
@@ -50,16 +67,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private init(
         configPath: String,
+        initialGuideSource: OnboardingGuide.Source?,
         onSaved: @escaping () -> Void,
         onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void,
         credentialStatus: @escaping (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus,
-        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
+        onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void,
+        environmentStatus: @escaping (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus
     ) {
         self.configPath = configPath
+        self.initialGuideSource = initialGuideSource
         self.onSaved = onSaved
         self.onCheckUpdate = onCheckUpdate
         self.credentialStatus = credentialStatus
         self.onConfigureCredential = onConfigureCredential
+        self.environmentStatus = environmentStatus
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: SettingsFormLayout.windowWidth, height: 560),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -110,6 +131,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 saveCloseAction: #selector(saveCloseClicked),
                 checkAction: #selector(checkClicked))
             self.controls = controls
+            installGuide(into: stack)
             for section in SettingsFormLayout.sections where !section.advanced {
                 if section.title == "数据源" {
                     let list = SourceOrderListView()
@@ -271,6 +293,250 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         alert.informativeText = message
         alert.addButton(withTitle: "好")
         alert.beginSheetModal(for: window)
+    }
+
+    // MARK: - 配置引导
+
+    private func guideStatus(for source: OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus {
+        if guideConfirmed.contains(source) { return .configured }
+        if let kind = source.credentialKind {
+            return credentialStatus(kind, activeService(for: kind))
+        }
+        return environmentStatus(source)
+    }
+
+    private func allSourcesUnconfigured() -> Bool {
+        !OnboardingGuide.Source.allCases.contains { guideStatus(for: $0) == .configured }
+    }
+
+    private func installGuide(into stack: NSStackView) {
+        let card = GuideCardView()
+        card.orientation = .vertical
+        card.alignment = .leading
+        card.spacing = 6
+        card.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        card.wantsLayer = true
+        card.identifier = NSUserInterfaceItemIdentifier("onboarding.card")
+        card.isHidden = true
+        card.widthAnchor.constraint(equalToConstant: 400).isActive = true
+
+        let content = NSStackView()
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 6
+        content.widthAnchor.constraint(equalToConstant: 372).isActive = true
+        card.addArrangedSubview(content)
+        guideCard = card
+        guideContent = content
+
+        let reopen = NSButton(
+            title: "重新打开配置引导",
+            target: self,
+            action: #selector(reopenGuideClicked))
+        reopen.bezelStyle = .rounded
+        reopen.controlSize = .small
+        reopen.font = .systemFont(ofSize: 12)
+        reopen.identifier = NSUserInterfaceItemIdentifier("onboarding.reopen")
+        reopen.isHidden = true
+        reopenGuideButton = reopen
+
+        stack.addArrangedSubview(card)
+        stack.addArrangedSubview(reopen)
+        stack.setCustomSpacing(8, after: card)
+        stack.setCustomSpacing(14, after: reopen)
+        guideInstalled = true
+
+        let autoShow = onboardingStore.shouldAutoShow(allSourcesUnconfigured: allSourcesUnconfigured())
+        if let focus = initialGuideSource {
+            beginGuide(session: onboardingStore.manualSession(focus: focus))
+        } else if autoShow {
+            beginGuide(session: onboardingStore.resumeSession())
+        } else {
+            reopen.isHidden = false
+        }
+    }
+
+    private func presentGuide(focus: OnboardingGuide.Source?) {
+        guard guideInstalled else { return }
+        beginGuide(session: onboardingStore.manualSession(focus: focus))
+        scrollToStart()
+    }
+
+    @objc private func reopenGuideClicked() {
+        beginGuide(session: onboardingStore.manualSession())
+        scrollToStart()
+    }
+
+    private func beginGuide(session: OnboardingGuide.Session) {
+        guideSession = session
+        guideNotice = nil
+        guard !session.isComplete else {
+            onboardingStore.save(session)
+            finishGuide()
+            return
+        }
+        guideCard?.isHidden = false
+        reopenGuideButton?.isHidden = true
+        renderGuide()
+        resizeDocument()
+    }
+
+    private func finishGuide() {
+        guideSession = nil
+        guideNotice = nil
+        guideCard?.isHidden = true
+        reopenGuideButton?.isHidden = false
+        if let content = guideContent {
+            for view in content.arrangedSubviews {
+                content.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+        }
+        resizeDocument()
+    }
+
+    private func renderGuide() {
+        guard let content = guideContent,
+              let session = guideSession,
+              let source = session.current
+        else { return }
+        for view in content.arrangedSubviews {
+            content.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 10
+        let heading = NSTextField(labelWithString: "配置引导")
+        heading.font = .boldSystemFont(ofSize: 13)
+        let progress = NSTextField(labelWithString: "\(session.position) / \(session.sources.count)")
+        progress.font = .systemFont(ofSize: 12)
+        progress.textColor = .secondaryLabelColor
+        progress.identifier = NSUserInterfaceItemIdentifier("onboarding.progress")
+        header.addArrangedSubview(heading)
+        header.addArrangedSubview(progress)
+        content.addArrangedSubview(header)
+        content.setCustomSpacing(4, after: header)
+
+        let title = NSTextField(labelWithString: source.title)
+        title.font = .boldSystemFont(ofSize: 13)
+        title.identifier = NSUserInterfaceItemIdentifier("onboarding.source")
+        content.addArrangedSubview(title)
+
+        addGuideParagraph("为什么需要", source.why, to: content)
+        addGuideParagraph("怎么获得", source.how, to: content)
+        addGuideParagraph("填入后立即验证", source.verify, to: content)
+
+        let status = guideStatus(for: source)
+        let statusLabel = NSTextField(labelWithString: "当前状态：\(status.badgeText)")
+        statusLabel.font = .systemFont(ofSize: 12)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.identifier = NSUserInterfaceItemIdentifier("onboarding.status")
+        content.addArrangedSubview(statusLabel)
+        if let guideNotice {
+            let notice = guideWrappingLabel(guideNotice)
+            notice.textColor = .systemRed
+            notice.identifier = NSUserInterfaceItemIdentifier("onboarding.notice")
+            content.addArrangedSubview(notice)
+        }
+
+        let buttons = NSStackView()
+        buttons.orientation = .horizontal
+        buttons.alignment = .centerY
+        buttons.spacing = 8
+        let primaryTitle: String
+        if source.credentialKind != nil {
+            primaryTitle = status == .missing ? "配置并立即验证" : "更换并立即验证"
+        } else {
+            primaryTitle = "立即验证"
+        }
+        let primary = NSButton(title: primaryTitle, target: self, action: #selector(guidePrimaryClicked))
+        primary.bezelStyle = .rounded
+        primary.identifier = NSUserInterfaceItemIdentifier("onboarding.primary")
+        let skip = NSButton(title: "跳过此步", target: self, action: #selector(guideSkipClicked))
+        skip.bezelStyle = .rounded
+        skip.identifier = NSUserInterfaceItemIdentifier("onboarding.skip")
+        buttons.addArrangedSubview(primary)
+        buttons.addArrangedSubview(skip)
+        content.addArrangedSubview(buttons)
+    }
+
+    private func addGuideParagraph(_ heading: String, _ text: String, to stack: NSStackView) {
+        let label = NSTextField(labelWithString: heading)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(label)
+        stack.setCustomSpacing(2, after: label)
+        let body = guideWrappingLabel(text)
+        stack.addArrangedSubview(body)
+    }
+
+    private func guideWrappingLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 12)
+        label.preferredMaxLayoutWidth = 368
+        return label
+    }
+
+    @objc private func guideSkipClicked() {
+        guard var session = guideSession else { return }
+        _ = session.skipCurrent()
+        onboardingStore.save(session)
+        guard !session.isComplete else {
+            finishGuide()
+            return
+        }
+        guideSession = session
+        guideNotice = nil
+        renderGuide()
+        resizeDocument()
+    }
+
+    @objc private func guidePrimaryClicked() {
+        guard let session = guideSession, let source = session.current else { return }
+        if let kind = source.credentialKind {
+            let service = activeService(for: kind)
+            guideNotice = nil
+            onConfigureCredential(kind, service) { [weak self] succeeded in
+                guard let self, self.guideSession?.current == source else { return }
+                if succeeded {
+                    self.guideConfirmed.insert(source)
+                    self.credentialRows[kind]?.update(status: .configured)
+                    self.advanceGuide(after: source)
+                } else {
+                    self.guideNotice = "未通过校验，未写入；可重试或跳过此步。"
+                    self.renderGuide()
+                    self.resizeDocument()
+                }
+            }
+            return
+        }
+        let status = environmentStatus(source)
+        if status == .configured {
+            advanceGuide(after: source)
+        } else {
+            guideNotice = source == .codex
+                ? "还没找到本地会话目录：请先安装并登录 Codex CLI，完成一次对话后再验证，或跳过此步。"
+                : "还没找到 agy 命令：请先安装并登录官方 Antigravity CLI，再验证，或跳过此步。"
+            renderGuide()
+            resizeDocument()
+        }
+    }
+
+    private func advanceGuide(after source: OnboardingGuide.Source) {
+        guard var session = guideSession, session.current == source else { return }
+        _ = session.completeCurrent()
+        onboardingStore.save(session)
+        guard !session.isComplete else {
+            finishGuide()
+            return
+        }
+        guideSession = session
+        guideNotice = nil
+        renderGuide()
+        resizeDocument()
     }
 
     private func addSection(_ stack: NSStackView, title: String, rows: [NSView]) {
@@ -484,6 +750,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let clip = scroll.contentView
         clip.scroll(to: .zero)
         scroll.reflectScrolledClipView(clip)
+    }
+}
+
+/// 引导卡片的底色和描边，随浅色/深色外观刷新。
+private final class GuideCardView: NSStackView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 

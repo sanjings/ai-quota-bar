@@ -82,6 +82,8 @@ private struct MenuEntry: Decodable {
     /// 动作的附加参数：DeepSeek / Claude 的 Keychain 服务名
     /// （对应 config.json 里各自的 keychainService，改配置无需重编译）
     let service: String?
+    /// 「去设置…」对应的数据源 key（codex / claude / agy / cursor / deepseek）
+    let source: String?
     let refresh: Bool?
     /// tab 停靠位（pt）：title 里的 \t 会吸附到这些位置，用于菜单多列对齐。
     /// 空格补齐对 CJK 无效（苹方回退宽度 ≠ 2×等宽 ASCII），tab 是系统级对齐。
@@ -653,6 +655,16 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
+        showSettings(focus: nil)
+    }
+
+    @objc private func openSettingsFromMenu(_ sender: NSMenuItem) {
+        let source = (sender.representedObject as? String)
+            .flatMap(OnboardingGuide.Source.init(rawValue:))
+        showSettings(focus: source)
+    }
+
+    private func showSettings(focus: OnboardingGuide.Source?) {
         guard let path = ConfigStore.configPath(besideScript: scriptPath) else {
             showMessage(
                 "找不到配置",
@@ -662,28 +674,49 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         }
         // 菜单收起会让这个无 Dock 的 App 失活，同步开窗口会被一起藏起来。
         DispatchQueue.main.async { [weak self] in
-            SettingsWindowController.show(configPath: path, onSaved: { [weak self] in
-                QuotaNotifier.allowPromptAgain()
-                self?.refresh()
-            }, onCheckUpdate: { [weak self] done in
-                self?.checkForRelease { outcome in
-                    done(Self.releaseStatus(outcome))
-                }
-            }, credentialStatus: { [weak self] kind, service in
-                self?.credentialStatus(for: kind, service: service) ?? .missing
-            }, onConfigureCredential: { [weak self] kind, service, done in
-                guard let self else {
-                    done(false)
-                    return
-                }
-                let spec: CredentialSpec
-                switch kind {
-                case .claude: spec = Self.claudeSpec
-                case .cursor: spec = Self.cursorSpec
-                case .deepseek: spec = Self.deepseekSpec
-                }
-                done(self.configureCredential(spec, service: service))
-            })
+            SettingsWindowController.show(
+                configPath: path,
+                initialGuideSource: focus,
+                onSaved: { [weak self] in
+                    QuotaNotifier.allowPromptAgain()
+                    self?.refresh()
+                },
+                onCheckUpdate: { [weak self] done in
+                    self?.checkForRelease { outcome in
+                        done(Self.releaseStatus(outcome))
+                    }
+                },
+                credentialStatus: { [weak self] kind, service in
+                    self?.credentialStatus(for: kind, service: service) ?? .missing
+                },
+                onConfigureCredential: { [weak self] kind, service, done in
+                    guard let self else {
+                        done(false)
+                        return
+                    }
+                    let spec: CredentialSpec
+                    switch kind {
+                    case .claude: spec = Self.claudeSpec
+                    case .cursor: spec = Self.cursorSpec
+                    case .deepseek: spec = Self.deepseekSpec
+                    }
+                    done(self.configureCredential(spec, service: service))
+                },
+                environmentStatus: { source in
+                    Self.environmentStatus(for: source)
+                })
+        }
+    }
+
+    /// 引导用的本机环境检查，只查本地文件/可执行文件，不发网络请求。
+    private static func environmentStatus(
+        for source: OnboardingGuide.Source
+    ) -> SettingsFormLayout.CredentialStatus {
+        switch source {
+        case .codex, .agy:
+            return OnboardingGuide.Environment.configured(source) ? .configured : .missing
+        case .claude, .cursor, .deepseek:
+            return .missing
         }
     }
 
@@ -832,6 +865,11 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                     item.action = #selector(configureClaudeKey(_:))
                     if let service = entry.service {
                         item.representedObject = service
+                    }
+                case "open-settings":
+                    item.action = #selector(openSettingsFromMenu(_:))
+                    if let source = entry.source {
+                        item.representedObject = source
                     }
                 default:
                     break

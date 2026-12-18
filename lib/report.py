@@ -1962,7 +1962,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
 
     def item(title, color=None, mono=False, size=None, href=None, refresh=False,
              tabs=None, tabsRight=None, action=None, service=None,
-             tone=None, style=None):
+             tone=None, style=None, source=None):
         entry = {"kind": "item", "title": title}
         if color:
             entry["color"] = color
@@ -1992,6 +1992,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         if service:
             # 动作的附加参数（DeepSeek / Claude 的 Keychain 服务名可配置）
             entry["service"] = service
+        if source:
+            # 「去设置…」打开配置引导时聚焦的数据源
+            entry["source"] = source
         return entry
 
     def meter_fields(pct):
@@ -2063,20 +2066,21 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             ],
         }
 
-    def empty_rows(name, reason, follow=None, action=None, service=None):
+    def empty_rows(name, reason, follow=None, action=None, service=None, source=None):
         """未读到额度时的说明。第一行是「名字 不可用 · 短原因」。
 
-        能配置时，第二行是配置入口。只有安装或登录这类说明、没有可执行动作时，
-        第二行用同样的左缘写说明，但不挂 action。没有后续内容时只留标题行，
-        不另造一个点了没反应的按钮。两行都不缩进，左缘与相邻区块对齐。
+        能配置时，下一行是配置入口。只有安装或登录这类说明、没有可执行动作时，
+        用同样的左缘写说明，但不挂 action。未配置或配置无效时再给一行
+        「去设置…」，打开设置里的配置引导。各行都不缩进，左缘与相邻区块对齐。
         """
         rows = [unavailable(name, reason)]
-        if not follow:
-            return rows
-        if action:
-            rows.append(item(follow, action=action, service=service))
-        else:
-            rows.append(item(follow, tone="secondary"))
+        if follow:
+            if action:
+                rows.append(item(follow, action=action, service=service))
+            else:
+                rows.append(item(follow, tone="secondary"))
+        if source:
+            rows.append(item("去设置…", action="open-settings", source=source))
         return rows
 
     def separator():
@@ -2100,8 +2104,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                                        with_minutes=False))))
     elif codex_detail and codex_err:
         menu.append(separator())
-        # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
-        menu.extend(empty_rows("ChatGPT 不可用", codex_err))
+        # 没有配置入口；「去设置…」打开设置里的配置引导。
+        menu.extend(empty_rows("ChatGPT 不可用", codex_err, source="codex"))
 
     menu = detail_blocks["claude"]
     if claude_detail:
@@ -2138,7 +2142,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 menu.extend(empty_rows(
                     "Claude 不可用", shown_err or "读取失败",
                     "配置 Claude 密钥", action="configure-claude-key",
-                    service=claude_service))
+                    service=claude_service, source="claude"))
 
     menu = detail_blocks["agy"]
     if agy_detail and agy and agy.get("buckets"):
@@ -2156,7 +2160,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     elif agy_detail and agy_err:
         menu.append(separator())
         # 下一步只是安装或登录说明，保持文字，不做成点了没反应的菜单项。
-        menu.extend(empty_rows("Antigravity 不可用", agy_err, AGY_SETUP_HINT))
+        menu.extend(empty_rows("Antigravity 不可用", agy_err, AGY_SETUP_HINT, source="agy"))
 
     menu = detail_blocks["cursor"]
     if cursor_detail and cursor:
@@ -2228,7 +2232,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         menu.append(separator())
         menu.extend(empty_rows(
             "Cursor 不可用", cursor_err,
-            "配置 Cursor token", action="configure-cursor-token"))
+            "配置 Cursor token", action="configure-cursor-token", source="cursor"))
 
     menu = detail_blocks["deepseek"]
     if deepseek_detail:
@@ -2242,7 +2246,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             menu.extend(empty_rows(
                 "DeepSeek 不可用", ds_error,
                 "配置 DeepSeek 密钥", action="configure-deepseek-key",
-                service=cfg["deepseek"]["keychainService"]))
+                service=cfg["deepseek"]["keychainService"], source="deepseek"))
         else:
             symbol = currency_symbol(deepseek.get("currency"))
             if ds_unavailable:
@@ -2386,6 +2390,7 @@ def _menu_signature(entry):
         tuple(entry.get("tabs") or []),
         tuple(entry.get("tabsRight") or []),
         entry.get("action"),
+        entry.get("source"),
         entry.get("href"),
         bool(entry.get("refresh")),
     )
@@ -2569,9 +2574,13 @@ def _expect_menu_detail(expect):
         None, "未找到会话", False, None, "未配置密钥", False, None, "未安装", False)
     missing_blob = _menu_blob(missing)
     for phrase in ("配置 Cursor token", "配置 DeepSeek 密钥", "配置 Claude 密钥",
-                   "手动刷新", "ChatGPT 不可用", " · 未找到会话"):
+                   "手动刷新", "ChatGPT 不可用", " · 未找到会话", "去设置…"):
         expect(phrase in missing_blob, "失败态缺少 %s" % phrase)
     expect("ChatGPT 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
+    for src in ("codex", "claude", "agy", "cursor", "deepseek"):
+        expect(any(_action_row_ok(entry, "去设置…", "open-settings", source=src)
+                   for entry in missing["menu"]),
+               "未配置/失效的 %s 应给出「去设置…」入口" % src)
     expect(all("progress" not in entry for entry in missing["menu"] if clickable(entry)),
            "失败态的配置和刷新仍不应挂进度")
     failed = next(entry for entry in missing["menu"]
@@ -2602,11 +2611,13 @@ def _empty_title_ok(entry, name, reason):
     )
 
 
-def _action_row_ok(entry, title, action, service=None):
-    """配置入口：与标题左缘对齐，颜色留给系统，悬停才能反白。"""
+def _action_row_ok(entry, title, action, service=None, source=None):
+    """配置入口 / 去设置：与标题左缘对齐，颜色留给系统，悬停才能反白。"""
     if entry.get("kind") != "item" or entry.get("title") != title:
         return False
     if entry.get("action") != action or entry.get("service") != service:
+        return False
+    if entry.get("source") != source:
         return False
     if entry.get("tone") or entry.get("color") or entry.get("style") or entry.get("size"):
         return False
@@ -2678,6 +2689,7 @@ def _expect_empty_states(expect):
             tuple(entry.get("tabs") or []),
             tuple(entry.get("tabsRight") or []),
             entry.get("action"),
+            entry.get("source"),
             entry.get("href"),
             entry.get("service"),
             bool(entry.get("refresh")),
@@ -2755,23 +2767,27 @@ def _expect_empty_states(expect):
         cfg, None, "未配置 Cursor token", False, deepseek, None, False,
         codex, None, False, claude, None, False, agy, None, False)
     cursor_rows = section(cursor_fail, 3)
-    expect(len(cursor_rows) == 2, "Cursor 未配置应是标题加配置入口")
+    expect(len(cursor_rows) == 3, "Cursor 未配置应是标题加配置入口和去设置")
     expect(_empty_title_ok(cursor_rows[0], "Cursor 不可用", "未配置 token"),
            "Cursor 未配置的标题不对：%r" % (cursor_rows[0],))
     expect(_action_row_ok(cursor_rows[1], "配置 Cursor token", "configure-cursor-token"),
            "Cursor 配置入口不对：%r" % (cursor_rows[1],))
+    expect(_action_row_ok(cursor_rows[2], "去设置…", "open-settings", source="cursor"),
+           "Cursor 去设置入口不对：%r" % (cursor_rows[2],))
 
     claude_fail = build_payload(
         cfg, cursor, None, False, deepseek, None, False,
         codex, None, False, None, "未配置密钥", False, agy, None, False)
     claude_rows = section(claude_fail, 1)
-    expect(len(claude_rows) == 2, "Claude 未配置应是标题加配置入口")
+    expect(len(claude_rows) == 3, "Claude 未配置应是标题加配置入口和去设置")
     expect(_empty_title_ok(claude_rows[0], "Claude 不可用", "未配置密钥"),
            "Claude 未配置的标题不对：%r" % (claude_rows[0],))
     expect(_action_row_ok(
         claude_rows[1], "配置 Claude 密钥", "configure-claude-key",
         service=CLAUDE_KEYCHAIN_SERVICE),
            "Claude 配置入口不对：%r" % (claude_rows[1],))
+    expect(_action_row_ok(claude_rows[2], "去设置…", "open-settings", source="claude"),
+           "Claude 去设置入口不对：%r" % (claude_rows[2],))
 
     deepseek_err = build_payload(
         cfg, cursor, None, False, None, "未配置密钥", False,
@@ -2781,7 +2797,7 @@ def _expect_empty_states(expect):
         codex, None, False, claude, None, False, agy, None, False)
     err_rows = section(deepseek_err, 4)
     dict_rows = section(deepseek_dict, 4)
-    expect(len(err_rows) == 2 and [frozen(entry) for entry in err_rows]
+    expect(len(err_rows) == 3 and [frozen(entry) for entry in err_rows]
            == [frozen(entry) for entry in dict_rows],
            "DeepSeek 抛错和结果里的 error 应是同一套空态")
     expect(_empty_title_ok(err_rows[0], "DeepSeek 不可用", "未配置密钥"),
@@ -2790,6 +2806,8 @@ def _expect_empty_states(expect):
         err_rows[1], "配置 DeepSeek 密钥", "configure-deepseek-key",
         service=cfg["deepseek"]["keychainService"]),
            "DeepSeek 配置入口不对：%r" % (err_rows[1],))
+    expect(_action_row_ok(err_rows[2], "去设置…", "open-settings", source="deepseek"),
+           "DeepSeek 去设置入口不对：%r" % (err_rows[2],))
 
     ds_low_payload = build_payload(
         cfg, cursor, None, False,
@@ -2853,14 +2871,15 @@ def _expect_empty_states(expect):
             cfg, cursor, None, False, deepseek, None, False,
             codex, None, False, claude, None, False, None, agy_err, False)
         agy_rows = section(agy_fail, 2)
-        expect(len(agy_rows) == 2, "Antigravity %s 应是标题加说明" % agy_err)
+        expect(len(agy_rows) == 3, "Antigravity %s 应是标题、说明和去设置" % agy_err)
         expect(_empty_title_ok(agy_rows[0], "Antigravity 不可用", agy_err),
                "Antigravity %s 的标题不对：%r" % (agy_err, agy_rows[0]))
         expect(_explanation_row_ok(agy_rows[1], AGY_SETUP_HINT),
                "Antigravity 说明不应变成可点项：%r" % (agy_rows[1],))
-        expect(not any(entry.get("action") or entry.get("href") or entry.get("refresh")
-                       for entry in agy_rows),
-               "Antigravity 空态没有可执行动作")
+        expect(_action_row_ok(agy_rows[2], "去设置…", "open-settings", source="agy"),
+               "Antigravity 去设置入口不对：%r" % (agy_rows[2],))
+        expect(not any(entry.get("href") or entry.get("refresh") for entry in agy_rows),
+               "Antigravity 空态不应挂链接或刷新")
 
     samples = (
         ("未找到会话", "未找到会话"),
@@ -2875,12 +2894,14 @@ def _expect_empty_states(expect):
             cfg, cursor, None, False, deepseek, None, False,
             None, raw, False, claude, None, False, agy, None, False)
         codex_rows = section(codex_fail, 0)
-        expect(len(codex_rows) == 1, "ChatGPT 读取失败只有标题行，没有假按钮：%r" % (codex_rows,))
+        expect(len(codex_rows) == 2, "ChatGPT 读取失败应是标题和去设置：%r" % (codex_rows,))
         expect(_empty_title_ok(codex_rows[0], "ChatGPT 不可用", shown),
                "ChatGPT 读取失败的标题不对：%s -> %r" % (raw, codex_rows[0]))
-        expect(not any(entry.get("action") or entry.get("href")
-                       for entry in codex_rows),
-               "ChatGPT 没有配置入口")
+        expect(_action_row_ok(codex_rows[1], "去设置…", "open-settings", source="codex"),
+               "ChatGPT 去设置入口不对：%r" % (codex_rows[1],))
+        expect(not any(entry.get("action") in ("configure-cursor-token", "configure-deepseek-key", "configure-claude-key")
+                       or entry.get("href") for entry in codex_rows),
+               "ChatGPT 不应有直接配置入口或外链")
 
     normal_title = _menu_sections(baseline["menu"])[0][0]
     expect(normal_title.get("kind") == "item" and not normal_title.get("tabs"),

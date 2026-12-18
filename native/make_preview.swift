@@ -105,10 +105,19 @@ private func note(_ text: String) -> [String: Any] {
     ]
 }
 
-private func trendRow(_ text: String, values: [Double], tone: String) -> [String: Any] {
-    var entry = note(text)
-    entry["trend"] = ["values": values, "tone": tone]
-    return entry
+private func trendRow(_ conclusion: String, values: [Double], tone: String) -> [String: Any] {
+    [
+        "kind": "item",
+        "style": "note",
+        "size": 12,
+        "tabs": [labelTab],
+        "segments": [
+            segment("\t趋势  ", tone: "secondary"),
+            segment(conclusion, tone: tone, emphasis: "semibold"),
+        ],
+        "meter": meterWidth,
+        "trend": ["values": values, "tone": tone],
+    ]
 }
 
 private func deepseekRow(_ total: Double, tone: String) -> [String: Any] {
@@ -142,7 +151,7 @@ private func syntheticPayload() -> [String: Any] {
     menu.append(metricRow("5小时额度", 42.0, tone: "ok"))
     menu.append(note("\t重置时间  09/18 14:00 · 4 小时 19 分钟"))
     menu.append(trendRow(
-        "趋势  预计剩余 2 小时 30 分钟",
+        "预计剩余 2 小时 30 分钟",
         values: [26, 28, 30, 31, 33, 35, 38, 42],
         tone: "ok"))
     menu.append(metricRow("周额度", 18.0, tone: "ok"))
@@ -157,7 +166,7 @@ private func syntheticPayload() -> [String: Any] {
     menu.append(separator())
     menu.append(titledMeter("Cursor Pro", 61.0, tone: "warn"))
     menu.append(trendRow(
-        "趋势  预计剩余 6 天 4 小时",
+        "预计剩余 6 天 4 小时",
         values: [38, 42, 45, 49, 52, 55, 58, 61],
         tone: "warn"))
     menu.append(metricRow("Cursor Models", 61.0, tone: "warn"))
@@ -169,7 +178,7 @@ private func syntheticPayload() -> [String: Any] {
     menu.append(deepseekRow(88.60, tone: "ok"))
     menu.append(note("\t赠金余额 ¥12.50 · 充值余额 ¥76.10"))
     menu.append(trendRow(
-        "趋势  预计剩余 18 天 4 小时",
+        "预计剩余 18 天 4 小时",
         values: [96.0, 94.5, 93.0, 91.5, 90.5, 89.5, 88.6],
         tone: "ok"))
 

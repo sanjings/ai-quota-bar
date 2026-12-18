@@ -1877,29 +1877,23 @@ def format_trend_text(summary):
         return None
     status = summary.get("status")
     kind = summary.get("kind")
-    if status == "insufficient":
-        return "趋势  采样不足，暂不估算（需至少 2 个样本、间隔 5 分钟）"
-    if status == "reset":
-        return "趋势  计费窗口已重置"
     if kind == "balance":
         if status == "empty":
-            return "趋势  余额已用尽"
-        if status == "stable":
-            return "趋势  余额未下降"
+            return "余额已用尽"
         if status == "deplete":
-            return "趋势  预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
+            return "预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
         return None
     if kind == "percent":
         if status == "exhausted":
-            return "趋势  额度已用尽"
+            return "额度已用尽"
+        if status == "enough":
+            return "本窗口够用"
         if status == "flat":
             if summary.get("enough"):
-                return "趋势  用量未增长 · 本窗口够用"
-            return "趋势  用量未增长"
-        if status == "enough":
-            return "趋势  本窗口够用"
+                return "本窗口够用"
+            return None
         if status == "deplete":
-            return "趋势  预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
+            return "预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
     return None
 
 
@@ -2606,14 +2600,24 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         text = format_trend_text(summary)
         if not text:
             return None
-        entry = note(text)
-        if summary.get("status") not in ("insufficient", "reset"):
-            values = [
-                float(value) for value in (summary.get("values") or [])
-                if _finite_number(value) is not None
-            ][-HISTORY_CHART_POINTS:]
-            if len(values) >= 2:
-                entry["trend"] = {"values": values, "tone": tone}
+        entry = {
+            "kind": "item",
+            "style": "note",
+            "size": 12,
+            "tabs": [LABEL_TAB],
+            "segments": [
+                {"text": "\t趋势  ", "tone": "secondary"},
+                {"text": text, "tone": tone, "emphasis": "semibold"},
+            ],
+        }
+        if show_bars and width > 0:
+            entry["meter"] = float(width * METER_CELL_PT)
+        values = [
+            float(value) for value in (summary.get("values") or [])
+            if _finite_number(value) is not None
+        ][-HISTORY_CHART_POINTS:]
+        if len(values) >= 2:
+            entry["trend"] = {"values": values, "tone": tone}
         return entry
 
     def unavailable(name, reason):
@@ -4317,8 +4321,7 @@ def _expect_trend_calc(expect):
         expect(summary["secondsToExhaust"] is None and summary["slopePerHour"] is None,
                "样本不足不应给出估算数字：%r" % (summary,))
         text = format_trend_text(summary)
-        expect(text and "采样不足" in text and "预计剩余" not in text
-               and "本窗口够用" not in text, "采样不足文案应明确且不误导：%r" % (text,))
+        expect(text is None, "样本不足不应生成趋势行文案：%r" % (text,))
 
     summary = trend_summary(
         "percent", [[now - 1800, 40.0], [now, 70.0]], now + 3600, now)
@@ -4327,13 +4330,13 @@ def _expect_trend_calc(expect):
            and summary["enough"] is False,
            "速度与预计耗尽时间算错：%r" % (summary,))
     text = format_trend_text(summary)
-    expect(text and text == "趋势  预计剩余 30 分钟",
+    expect(text and text == "预计剩余 30 分钟",
            "耗尽预计文案不对：%r" % (text,))
 
     enough = trend_summary(
         "percent", [[now - 1800, 20.0], [now, 20.1]], now + 3 * 86400, now)
     expect(enough["status"] == "enough" and enough["enough"] is True
-           and "本窗口够用" in (format_trend_text(enough) or ""),
+           and format_trend_text(enough) == "本窗口够用",
            "慢速用量应显示本窗口够用：%r" % (enough,))
 
     boundary_points = [[now - 1800, 20.0], [now, 40.0]]
@@ -4348,25 +4351,24 @@ def _expect_trend_calc(expect):
     exhausted = trend_summary(
         "percent", [[now - 1800, 80.0], [now, 100.0]], now + 3600, now)
     expect(exhausted["status"] == "exhausted"
-           and "已用尽" in (format_trend_text(exhausted) or ""),
-           "100%% 应是已用尽：%r" % (exhausted,))
+           and format_trend_text(exhausted) == "额度已用尽",
+           "100%% 应是额度已用尽：%r" % (exhausted,))
 
     flat = trend_summary("percent", [[now - 600, 20.0], [now, 20.0]], now + 3600, now)
     expect(flat["status"] == "flat" and flat["enough"] is True
-           and "用量未增长" in (format_trend_text(flat) or "")
-           and "本窗口够用" in (format_trend_text(flat) or ""),
-           "零增速且窗口未结束应显示未增长/够用：%r" % (flat,))
+           and format_trend_text(flat) == "本窗口够用",
+           "零增速且窗口未结束应显示本窗口够用：%r" % (flat,))
     flat_no_reset = trend_summary(
         "percent", [[now - 600, 20.0], [now, 20.0]], 0, now)
     expect(flat_no_reset["status"] == "flat"
-           and "本窗口够用" not in (format_trend_text(flat_no_reset) or ""),
-           "没有重置时间时不写本窗口够用：%r" % (flat_no_reset,))
+           and format_trend_text(flat_no_reset) is None,
+           "没有重置时间时不生成趋势行：%r" % (flat_no_reset,))
 
     reset_passed = trend_summary(
         "percent", [[now - 1800, 40.0], [now, 70.0]], now - 10, now)
     expect(reset_passed["status"] == "reset"
-           and "计费窗口已重置" in (format_trend_text(reset_passed) or ""),
-           "已过重置时间应提示窗口已重置：%r" % (reset_passed,))
+           and format_trend_text(reset_passed) is None,
+           "已过重置时间不生成趋势行：%r" % (reset_passed,))
 
     recent = trend_summary(
         "percent",
@@ -4393,35 +4395,35 @@ def _expect_trend_calc(expect):
     short_balance = trend_summary(
         "balance", [[now - 100, 10.0], [now, 9.0]], 0, now, currency="CNY")
     expect(short_balance["status"] == "insufficient"
-           and "采样不足" in (format_trend_text(short_balance) or ""),
-           "余额采样不足应明确提示：%r" % (short_balance,))
+           and format_trend_text(short_balance) is None,
+           "余额采样不足不生成趋势行：%r" % (short_balance,))
     stable = trend_summary(
         "balance", [[now - 600, 10.0], [now, 10.0]], 0, now, currency="CNY")
     expect(stable["status"] == "stable"
-           and format_trend_text(stable) == "趋势  余额未下降",
-           "余额不变应显示未下降：%r" % (stable,))
+           and format_trend_text(stable) is None,
+           "余额不变不生成趋势行：%r" % (stable,))
     rising = trend_summary(
         "balance", [[now - 3600, 10.0], [now, 11.0]], 0, now, currency="CNY")
     expect(rising["status"] == "stable" and near(rising["slopePerHour"], 1.0)
-           and format_trend_text(rising) == "趋势  余额未下降",
-           "余额上升不应算耗尽：%r" % (rising,))
+           and format_trend_text(rising) is None,
+           "余额上升不生成趋势行：%r" % (rising,))
     falling = trend_summary(
         "balance", [[now - 1800, 10.0], [now, 8.0]], 0, now, currency="CNY")
     expect(falling["status"] == "deplete" and near(falling["slopePerHour"], -4.0)
            and near(falling["secondsToExhaust"], 7200.0),
            "余额消耗速度与耗尽时间算错：%r" % (falling,))
-    expect(format_trend_text(falling) == "趋势  预计剩余 2 小时",
+    expect(format_trend_text(falling) == "预计剩余 2 小时",
            "余额耗尽文案不对：%r" % (format_trend_text(falling),))
     falling_usd = trend_summary(
         "balance", [[now - 1800, 10.0], [now, 8.0]], 0, now, currency="USD")
     expect(falling_usd.get("currency") == "USD"
-           and format_trend_text(falling_usd) == "趋势  预计剩余 2 小时",
+           and format_trend_text(falling_usd) == "预计剩余 2 小时",
            "余额币种应保留在摘要中：%r" % (falling_usd,))
     empty = trend_summary(
         "balance", [[now - 600, 0.5], [now, 0.0]], 0, now, currency="CNY")
     expect(empty["status"] == "empty"
-           and "余额已用尽" in (format_trend_text(empty) or ""),
-           "0 余额应显示已用尽：%r" % (empty,))
+           and format_trend_text(empty) == "余额已用尽",
+           "0 余额应显示余额已用尽：%r" % (empty,))
 
     expect(format_duration(30) == "不足 1 分钟"
            and format_duration(60) == "1 分钟"
@@ -4486,7 +4488,8 @@ def _expect_trend_display(expect):
         "cursor": {
             "total": pct(30.0, 30.5, cycle_reset),
             "models": pct(5.0, 10.0, cycle_reset),
-            "other": pct(40.0, 40.5, cycle_reset),
+            "other": trend_summary(
+                "percent", [[now - 600, 40.0], [now, 40.0]], cycle_reset, now),
             "grok": pct(60.0, 61.0, cycle_reset),
         },
         "deepseek": {
@@ -4495,7 +4498,8 @@ def _expect_trend_display(expect):
         },
         "agy": {
             "bucket:gemini-5h": trend_summary("percent", [[now, 0.0]], near_reset, now),
-            "bucket:gemini-weekly": pct(10.0, 10.1, far_reset),
+            "bucket:gemini-weekly": trend_summary(
+                "percent", [[now - 1800, 80.0], [now, 100.0]], far_reset, now),
         },
     }
     baseline = build_payload(
@@ -4510,33 +4514,84 @@ def _expect_trend_display(expect):
         if entry.get("style") == "note" and "趋势" in _menu_text(entry)
     ]
     expect(trend_rows, "详情里应出现趋势行")
-    expect(all(entry.get("tone") == "secondary" and entry.get("size") == 12
-               and not (entry.get("action") or entry.get("href") or entry.get("refresh"))
-               and "progress" not in entry for entry in trend_rows),
-           "趋势行应是不可点的次要说明，不挂进度：%r" % (trend_rows[:2],))
-    blob = "\n".join(_menu_text(entry) for entry in trend_rows)
-    expect("采样不足" in blob and "本窗口够用" in blob,
-           "详情应包含采样不足与够用提示：%s" % blob)
+    expect(all(
+        entry.get("size") == 12
+        and entry.get("tabs") == [LABEL_TAB]
+        and not entry.get("title")
+        and not (entry.get("action") or entry.get("href") or entry.get("refresh"))
+        and "progress" not in entry
+        and len(entry.get("segments") or []) == 2
+        and entry["segments"][0].get("text") == "\t趋势  "
+        and entry["segments"][0].get("tone") == "secondary"
+        and not entry["segments"][0].get("emphasis")
+        and entry["segments"][1].get("tone") in ("ok", "warn", "danger")
+        and entry["segments"][1].get("emphasis") == "semibold"
+        for entry in trend_rows),
+        "趋势行应缩进对齐重置时间，标签次要色、结论按等级主色加粗：%r" % (trend_rows[:2],))
+    blob = "\n".join(_menu_text(entry).replace("\t", "") for entry in trend_rows)
+    expect("采样不足" not in blob and "余额未下降" not in blob
+           and "计费窗口已重置" not in blob and "用量未增长" not in blob,
+           "非展示状态不应生成趋势行：%s" % blob)
     expect("预计剩余 3 小时 30 分钟" in blob,
            "预计耗尽时间应展示：%s" % blob)
     expect("趋势  预计剩余 2 小时" in blob,
            "余额消耗趋势应展示：%s" % blob)
     expect("预计剩余 1 小时 45 分钟" in blob,
            "Claude 模型周额度趋势应展示：%s" % blob)
-    insufficient_rows = [entry for entry in trend_rows if "采样不足" in _menu_text(entry)]
-    expect(insufficient_rows and all(
-        "trend" not in entry and "预计剩余" not in _menu_text(entry)
-        and "本窗口够用" not in _menu_text(entry)
-        for entry in insufficient_rows),
-           "采样不足不应附带曲线或误导性数字：%r" % (insufficient_rows,))
+    expect(blob.count("本窗口够用") >= 3,
+           "enough 和 flat+enough 应显示本窗口够用：%s" % blob)
+    expect("额度已用尽" in blob and "余额已用尽" not in blob,
+           "100%% 应显示额度已用尽：%s" % blob)
+    max_content_width = PERCENT_RIGHT + 12 + 112
+    expect(all(
+        LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12) <= max_content_width
+        for entry in trend_rows),
+        "趋势行文字不应撑宽菜单：%r" % ([_menu_text(e) for e in trend_rows],))
     chart_rows = [entry for entry in trend_rows if isinstance(entry.get("trend"), dict)]
-    expect(len(chart_rows) >= 9, "足够样本的趋势行应带曲线数据：%d" % len(chart_rows))
+    expect(len(chart_rows) == len(trend_rows) and len(chart_rows) >= 11,
+           "可展示趋势行都应带曲线数据：%d" % len(chart_rows))
     expect(all(2 <= len(entry["trend"].get("values") or []) <= HISTORY_CHART_POINTS
                and entry["trend"].get("tone") in ("ok", "warn", "danger")
+               and entry["trend"].get("tone") == entry["segments"][1].get("tone")
                for entry in chart_rows),
            "曲线数据或颜色不对：%r" % ([e.get("trend") for e in chart_rows[:2]],))
     expect(shown["alerts"] == baseline["alerts"] and shown["columns"] == baseline["columns"],
            "趋势不应改变菜单栏和通知")
+
+    hidden_statuses = {
+        "codex": {
+            "primary": trend_summary("percent", [[now, 30.0]], far_reset, now),
+            "secondary": trend_summary(
+                "percent", [[now - 1800, 40.0], [now, 70.0]], now - 10, now),
+        },
+        "claude": {
+            "session": trend_summary(
+                "percent", [[now - 600, 20.0], [now, 20.0]], 0, now),
+        },
+        "deepseek": {
+            "balance": trend_summary(
+                "balance", [[now - 600, 10.0], [now, 10.0]], 0, now, currency="CNY"),
+        },
+    }
+    no_rows = build_payload(
+        cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+        trends=hidden_statuses)
+    expect([_menu_signature(entry) for entry in no_rows["menu"]]
+           == [_menu_signature(entry) for entry in baseline["menu"]],
+           "样本不足/已重置/余额未下降/无重置时间的零增长不应生成趋势行")
+
+    empty_payload = build_payload(
+        cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+        trends={"deepseek": {"balance": trend_summary(
+            "balance", [[now - 600, 0.5], [now, 0.0]], 0, now, currency="CNY")}})
+    empty_rows = [entry for entry in empty_payload["menu"]
+                  if "余额已用尽" in _menu_text(entry)]
+    expect(empty_rows and empty_rows[0]["segments"][1].get("text") == "余额已用尽"
+           and empty_rows[0]["segments"][1].get("emphasis") == "semibold"
+           and isinstance(empty_rows[0].get("trend"), dict),
+           "0 余额应显示余额已用尽并带曲线：%r" % (empty_rows,))
 
     hidden_cfg = deep_merge(cfg, {
         key: {"menu": True, "detail": False}

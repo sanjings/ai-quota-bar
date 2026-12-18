@@ -913,7 +913,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                     content: text,
                     values: trend.values,
                     chartOrigin: CGFloat(meterOrigin),
-                    chartWidth: CGFloat(MenuDetailLayout.defaultMeterPoints),
+                    chartWidth: CGFloat(meterWidth),
                     chartHeight: CGFloat(TrendChartLayout.defaultHeight),
                     stroke: menuNSColor(rgb))
             } else if MenuDetailLayout.showsMeter(

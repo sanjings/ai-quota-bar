@@ -162,7 +162,7 @@ pkill -f "Wane.app/Contents/MacOS/wane"
 | DeepSeek 余额 | `api.deepseek.com/user/balance`（官方公开接口） | macOS Keychain 中的 API Key | |
 | Claude 订阅用量 | `claude.ai/api/organizations`，再 `claude.ai/api/organizations/{uuid}/usage` | macOS Keychain 中的 `sessionKey`（默认 service `claude-session-key`） | 用量页用的未公开接口。已用百分比，不是 API 余额。见下文「配置 Claude 密钥」 |
 | Antigravity 额度 | 本机官方 `agy --print /usage --output-format json` | 无需另配。登录态留在官方 Antigravity | 每 5 分钟一次。不读 OAuth，不自己请求 Google。见下文「Antigravity 额度」 |
-| Command Code 额度 | `https://api.commandcode.ai` 的 `GET /v1/billing/credits` 与 `GET /v1/billing/subscriptions`（`Authorization: Bearer <key>`） | macOS Keychain 中的 API Key（默认 service `commandcode-api-key`），需在设置或引导里配置一次；不读取 CLI 登录文件 | 5 小时 / 每周滚动窗口 + 月度额度或余额；月度 Form A 在订阅 active 且 `currentPeriodEnd` 为有效未来时间时显示重置时间与倒计时，Form B 只显示一行余额且不显示重置时间；只读这两个 GET，不调用 `/v1/usage/summary`；`/v1/whoami` 仅在真实核对确认必须取 orgId 时才会接入，当前未调用。路径、字段、认证头、错误体、active/取消语义均**待真实接口只读核对**。套餐月度上限表来自官方 CLI v1.96.2，需随官方套餐调整维护（见下文「Command Code 额度与配置」） |
+| Command Code 额度 | `https://api.commandcode.ai` 的 `GET /v1/billing/credits` 与 `GET /v1/billing/subscriptions`（`Authorization: Bearer <key>`，固定 `User-Agent: Wane/0.4.1`） | macOS Keychain 中的 API Key（默认 service `commandcode-api-key`），需在设置或引导里配置一次；不读取 CLI 登录文件 | 5 小时 / 每周滚动窗口 + 月度额度或余额；月度 Form A 在订阅 active 且 `currentPeriodEnd` 为有效未来时间时显示重置时间与倒计时，Form B 只显示一行余额且不显示重置时间；只读这两个 GET，不调用 `/v1/usage/summary`，无需 `orgId`/`whoami`。核心路径、字段、认证头与错误体已用授权 Key 只读核对通过，需自定义 User-Agent（urllib 默认 UA 会被 Cloudflare 403）；取消状态显示逻辑待 Owner 确认。套餐月度上限表来自官方 CLI v1.96.2，需随官方套餐调整维护（见下文「Command Code 额度与配置」） |
 
 **关于 Cursor 凭证的边界（重要）**：额度用的 token **不从 Cursor 内部存储读取，也不解密**。
 你自己从客户端取出，存进自己的 Keychain 条目，程序只读这一条。
@@ -186,8 +186,11 @@ Cursor 登录态踢掉。若在 Cursor 里退出登录/重新登录，旧 token 
 **Command Code 数据的边界**：只用授权 API Key 以只读 GET 访问 `api.commandcode.ai`，
 不读取命令行 CLI 登录文件或缓存，不调用未批准的 `/v1/usage/summary`。
 Key 只写入本机 Keychain，不落库、不写日志、不进缓存/仓库/预览图/截图，界面也不回显。
-月度 Form A 的订阅周期结束时间仅在 active 且为有效未来时间时展示为重置时间；取消 / 到期语义与接口字段
-来自公开 Issue #68 的约定与官方 CLI v1.96.2，**待真实接口只读核对**；核对需要维护者授权的测试 Key，由项目方协调。
+真实接口已由项目方用 owner 授权的 Key 完成只读核对：`/v1` 可用（`/alpha` 也返回 200，实现继续用 `/v1`），
+`credits` 与 `subscriptions` 两个 GET 均返回 200；无需 `orgId`，因此未调用 `whoami`。
+月度 Form A 的订阅周期结束时间仅在 active 且为有效未来时间时展示为重置时间；
+真实响应包含 `cancelAtPeriodEnd`/`cancelAt`/`canceledAt`，当前仍按 active + 有效未来 `currentPeriodEnd` 展示，
+取消状态是否隐藏月度重置时间待 Owner 确认；真实 Keychain、真机 UI 与系统通知流程仍待真机验证。
 
 各数据源**互相独立**：Command Code 也独立取数、缓存与失败降级，其中一个失效时，其余照常显示，失效的那项会给出文字提示而非中断整个组件。
 Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没有这笔额度时，只是不显示 Grok Bot，Cursor 双池仍用这次结果。
@@ -264,9 +267,20 @@ Key 只用于请求时的 `Authorization: Bearer <key>`，不会显示、打印�
 - `GET https://api.commandcode.ai/v1/billing/subscriptions`
 
 仅在启用且配置了 Key 时调用；关闭或没有 Key 时零网络请求。
-`/v1/usage/summary` 未获批准，不调用；`/v1/whoami` 仅在后续真实核对确认必须用它获取 orgId 时才会接入。
-上述路径、字段、认证头和错误体均**待真实接口只读核对**（需要维护者授权的测试 Key，由项目方协调），
-解析同时兼容顶层字段与 `{"data": ...}` 包装；在核对完成前不把未验证约定当作稳定保证。
+`/v1/usage/summary` 未获批准，不调用；`/v1/whoami` 当前未调用，真实接口核对确认无需 `orgId`。
+请求头固定带 `Authorization: Bearer <key>`、`Accept: application/json` 和 `User-Agent: Wane/0.4.1`：
+urllib 默认 `Python-urllib/...` User-Agent 会被 Cloudflare 返回 HTTP 403，固定自定义 User-Agent 后同一 Key、同一 URL 返回 200。
+真实接口核对结果（owner 授权 Key、只读执行，无真实 Key/账号 ID/隐私字段写入仓库）：
+
+- `/v1` 可用，`/alpha` 也返回 200，实现继续使用 `/v1`；无需 `orgId`，没有调用 `whoami`。
+- `credits` 顶层结构为 `credits{monthlyCredits, purchasedCredits, freeCredits, ...}` 与
+  `windowLimits{fiveHour{used, cap, exceeded, resetAt(ms)}, weekly{...}}`；
+  解析兼容这种真实结构以及旧 fixture 的扁平字段和 `{"data": ...}` 包装。
+- `subscriptions` 为 `{"success": true, "data": {...}}`；`data` 含 `status`、`planId`、
+  `currentPeriodStart`/`currentPeriodEnd`（ISO-8601 字符串，如 `YYYY-MM-DDTHH:MM:SS.000Z`，保留毫秒时间戳兼容）
+  以及 `cancelAtPeriodEnd`/`cancelAt`/`canceledAt`。
+- 真实套餐 `individual-go-v1` 在套餐表内（月度上限 10 credits）；`monthlyCredits≈8.3308` 时 Form A 约为 `16.7%`。
+- 接口字段、认证头和错误体已核对通过；取消状态显示逻辑待 Owner 确认，真实 Keychain / 真机 UI / 通知仍待真机验证。
 
 **窗口与月度规则**：
 
@@ -283,7 +297,8 @@ Key 只用于请求时的 `Authorization: Bearer <key>`，不会显示、打印�
   当订阅为 active 且 `currentPeriodEnd` 是有效的未来时间（`> now`）时，在月度额度行下显示与 5 小时 / 每周同格式的
   `重置时间 MM/dd HH:MM · 倒计时`。对订阅套餐，订阅周期结束即月度额度重置时间；
   `currentPeriodEnd` 缺失、无法解析、已过期或等于当前时间、订阅非 active 或订阅缺失时不显示重置时间，也不编造。
-  当前未发现取消标记字段时按「active + 有效未来 `currentPeriodEnd`」展示，取消 / 到期语义与真实接口字段**待真实接口只读核对**。
+  真实响应包含 `cancelAtPeriodEnd`、`cancelAt`、`canceledAt`（核对时观察到 `cancelAtPeriodEnd=false` 但 `cancelAt`/`canceledAt` 有值）；
+  当前仍按「active + 有效未来 `currentPeriodEnd`」展示，不把取消相关字段作为隐藏条件，取消状态显示逻辑待 Owner 确认。
 - 不满足 Form A（未知 `planId`、订阅缺失或非 active、任一字段缺失）时退回 Form B：
   只显示一行中性的「月度余额」数值（`monthlyCredits`），不显示进度条、百分比、重置日、预测、阈值着色、趋势或通知；
   `monthlyCredits` 也缺失时不显示该行。
@@ -304,7 +319,8 @@ Key 只用于请求时的 `Authorization: Bearer <key>`，不会显示、打印�
 | `individual-ultra` | 300 |
 | `teams-pro` | 40 |
 
-维护风险：套餐表、接口路径、字段、认证头、错误体与 active/取消语义都依赖上游实现且**待真实接口只读核对**；
+维护风险：套餐表、接口路径、字段、认证头与错误体已用授权 Key 只读核对通过，但仍可能随上游实现变化；
+取消状态显示逻辑待 Owner 确认，真实 Keychain / 真机 UI / 通知待真机验证；
 上游改套餐或改接口时需要同步更新本表与解析逻辑。
 
 ### Antigravity 额度
@@ -482,7 +498,7 @@ ChatGPT 订阅账号登录并直连官方（走本地代理/路由时额度字�
 **显示 `Command Code · 未配置密钥` 或 `Command Code 不可用`**
 
 未配置时是中性空态，点「去设置…」进入设置配置引导或「凭据与充值」；API Key 获取路径是 `commandcode.ai` → `Studio` → `API Keys`。
-接口失败或全部额度缺失时显示 `Command Code 不可用` 和具体原因；401/403 表示 Key 无效或已失效，重新配置即可，失败不会覆盖原有 Key。
+接口失败或全部额度缺失时显示 `Command Code 不可用` 和具体原因；401/403 表示 Key 无效或已失效，重新配置即可，失败不会覆盖原有 Key（请求已固定带 `User-Agent: Wane/0.4.1`，避免 urllib 默认 UA 被 Cloudflare 误判 403）。
 Command Code 默认关闭；配置验证通过后详情自动显示，若想显示在菜单栏，需要到设置 →「数据源」勾选 Command Code 的「菜单栏」并保存。
 
 **显示 `Claude 不可用 · 当前账号没有订阅额度数据`**
@@ -654,7 +670,7 @@ gh release upload v0.4.0 dist/Wane-0.4.0-macos.zip dist/Wane-0.4.0-macos.zip.sha
 Cursor 的额度接口（月度双池，以及 Grok Bot 周额度 `GetSandUsageStatus`）为**未公开的逆向接口**，可能随上游版本变更而失效；
 ChatGPT 的额度数据依赖 Codex CLI 的本地会话记录格式，同样可能随版本变更；
 Claude 的订阅用量来自 claude.ai 用量页的未公开接口（`/api/organizations/{uuid}/usage`），同样可能变更。它不是 Admin API，也不是预付费余额；
-DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。Command Code 接口路径、字段、认证头、错误体与 active/取消语义**待真实接口只读核对**，套餐月度上限表来自官方 CLI v1.96.2，需随官方调整维护。程序已对字段做容错处理，取不到时降级显示而非崩溃。
+DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。Command Code 接口路径、字段、认证头与错误体已用授权 Key 只读核对通过（需固定自定义 User-Agent 避免 urllib 默认 UA 被 Cloudflare 403，无需 `orgId`/`whoami`），取消状态显示逻辑待 Owner 确认，真实 Keychain / 真机 UI / 通知待真机验证；套餐月度上限表来自官方 CLI v1.96.2，需随官方调整维护。程序已对字段做容错处理，取不到时降级显示而非崩溃。
 
 ---
 

@@ -2606,8 +2606,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "size": 12,
             "tabs": [LABEL_TAB],
             "segments": [
-                {"text": "\t趋势  ", "tone": "secondary"},
-                {"text": text, "tone": tone, "emphasis": "semibold"},
+                {"text": "\t" + text, "tone": tone, "emphasis": "semibold"},
             ],
         }
         if show_bars and width > 0:
@@ -3004,6 +3003,8 @@ def _expect_menu_detail(expect):
            "百分比右缘和 Swift 绘制位置不一致")
     expect("static let meterGap: Double = 12" in swift_layout,
            "进度轨与百分比的间距应保持 12pt")
+    expect("static let trendTextGap: Double = 8" in swift_layout,
+           "趋势文字与曲线左缘的间距应与自测一致")
     expect("static let rowIndent: CGFloat = %d" % LABEL_TAB in open(
         os.path.join(os.path.dirname(layout_src), "main.swift"), encoding="utf-8").read(),
            "额度行缩进和进度轨右缘留白不一致")
@@ -4363,6 +4364,8 @@ def _expect_trend_calc(expect):
     expect(flat_no_reset["status"] == "flat"
            and format_trend_text(flat_no_reset) is None,
            "没有重置时间时不生成趋势行：%r" % (flat_no_reset,))
+    expect(format_trend_text({"kind": "percent", "status": "flat", "enough": False}) is None,
+           "非 enough 的 flat 状态不应生成趋势行")
 
     reset_passed = trend_summary(
         "percent", [[now - 1800, 40.0], [now, 70.0]], now - 10, now)
@@ -4509,10 +4512,19 @@ def _expect_trend_display(expect):
         cfg, cursor, None, False, deepseek, None, False,
         codex, None, False, claude, None, False, agy, None, False,
         trends=trends)
-    trend_rows = [
-        entry for entry in shown["menu"]
-        if entry.get("style") == "note" and "趋势" in _menu_text(entry)
-    ]
+    def is_trend_row(entry):
+        segments = entry.get("segments") or []
+        return (
+            entry.get("kind") == "item"
+            and entry.get("style") == "note"
+            and entry.get("size") == 12
+            and entry.get("tabs") == [LABEL_TAB]
+            and not entry.get("title")
+            and not (entry.get("action") or entry.get("href") or entry.get("refresh"))
+            and len(segments) == 1
+        )
+
+    trend_rows = [entry for entry in shown["menu"] if is_trend_row(entry)]
     expect(trend_rows, "详情里应出现趋势行")
     expect(all(
         entry.get("size") == 12
@@ -4520,21 +4532,28 @@ def _expect_trend_display(expect):
         and not entry.get("title")
         and not (entry.get("action") or entry.get("href") or entry.get("refresh"))
         and "progress" not in entry
-        and len(entry.get("segments") or []) == 2
-        and entry["segments"][0].get("text") == "\t趋势  "
-        and entry["segments"][0].get("tone") == "secondary"
-        and not entry["segments"][0].get("emphasis")
-        and entry["segments"][1].get("tone") in ("ok", "warn", "danger")
-        and entry["segments"][1].get("emphasis") == "semibold"
+        and len(entry.get("segments") or []) == 1
+        and entry["segments"][0].get("text").startswith("\t")
+        and entry["segments"][0].get("text").count("\t") == 1
+        and not entry["segments"][0].get("text")[1:].startswith("\t")
+        and (
+            entry["segments"][0].get("text")[1:] == "本窗口够用"
+            or entry["segments"][0].get("text")[1:] == "额度已用尽"
+            or entry["segments"][0].get("text")[1:] == "余额已用尽"
+            or entry["segments"][0].get("text")[1:].startswith("预计剩余 ")
+        )
+        and entry["segments"][0].get("tone") in ("ok", "warn", "danger")
+        and entry["segments"][0].get("emphasis") == "semibold"
         for entry in trend_rows),
-        "趋势行应缩进对齐重置时间，标签次要色、结论按等级主色加粗：%r" % (trend_rows[:2],))
+        "趋势行应只显示以单个 tab 开头的结论，按等级主色加粗：%r" % (trend_rows[:2],))
     blob = "\n".join(_menu_text(entry).replace("\t", "") for entry in trend_rows)
+    expect("趋势" not in blob, "趋势行不应再显示「趋势」标签：%s" % blob)
     expect("采样不足" not in blob and "余额未下降" not in blob
            and "计费窗口已重置" not in blob and "用量未增长" not in blob,
            "非展示状态不应生成趋势行：%s" % blob)
     expect("预计剩余 3 小时 30 分钟" in blob,
            "预计耗尽时间应展示：%s" % blob)
-    expect("趋势  预计剩余 2 小时" in blob,
+    expect("\t预计剩余 2 小时" in [_menu_text(entry) for entry in trend_rows],
            "余额消耗趋势应展示：%s" % blob)
     expect("预计剩余 1 小时 45 分钟" in blob,
            "Claude 模型周额度趋势应展示：%s" % blob)
@@ -4543,6 +4562,11 @@ def _expect_trend_display(expect):
     expect("额度已用尽" in blob and "余额已用尽" not in blob,
            "100%% 应显示额度已用尽：%s" % blob)
     max_content_width = PERCENT_RIGHT + 12 + 112
+    trend_text_limit = PERCENT_RIGHT + 12 - 8
+    expect(all(
+        LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12) <= trend_text_limit
+        for entry in trend_rows),
+        "趋势行结论不应压到右侧曲线：%r" % ([_menu_text(e) for e in trend_rows],))
     expect(all(
         LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12) <= max_content_width
         for entry in trend_rows),
@@ -4552,7 +4576,7 @@ def _expect_trend_display(expect):
            "可展示趋势行都应带曲线数据：%d" % len(chart_rows))
     expect(all(2 <= len(entry["trend"].get("values") or []) <= HISTORY_CHART_POINTS
                and entry["trend"].get("tone") in ("ok", "warn", "danger")
-               and entry["trend"].get("tone") == entry["segments"][1].get("tone")
+               and entry["trend"].get("tone") == entry["segments"][0].get("tone")
                for entry in chart_rows),
            "曲线数据或颜色不对：%r" % ([e.get("trend") for e in chart_rows[:2]],))
     expect(shown["alerts"] == baseline["alerts"] and shown["columns"] == baseline["columns"],
@@ -4588,8 +4612,8 @@ def _expect_trend_display(expect):
             "balance", [[now - 600, 0.5], [now, 0.0]], 0, now, currency="CNY")}})
     empty_rows = [entry for entry in empty_payload["menu"]
                   if "余额已用尽" in _menu_text(entry)]
-    expect(empty_rows and empty_rows[0]["segments"][1].get("text") == "余额已用尽"
-           and empty_rows[0]["segments"][1].get("emphasis") == "semibold"
+    expect(empty_rows and empty_rows[0]["segments"][0].get("text") == "\t余额已用尽"
+           and empty_rows[0]["segments"][0].get("emphasis") == "semibold"
            and isinstance(empty_rows[0].get("trend"), dict),
            "0 余额应显示余额已用尽并带曲线：%r" % (empty_rows,))
 
@@ -4601,7 +4625,7 @@ def _expect_trend_display(expect):
         hidden_cfg, cursor, None, False, deepseek, None, False,
         codex, None, False, claude, None, False, agy, None, False,
         trends=trends)
-    expect(not any("趋势" in _menu_text(entry) for entry in hidden["menu"]),
+    expect(not any(is_trend_row(entry) for entry in hidden["menu"]),
            "详情关闭后不应出现趋势行")
 
     no_bars = build_payload(
@@ -4609,10 +4633,42 @@ def _expect_trend_display(expect):
         cursor, None, False, deepseek, None, False,
         codex, None, False, claude, None, False, agy, None, False,
         trends=trends)
-    no_bars_charts = [entry.get("trend") for entry in no_bars["menu"]
-                      if isinstance(entry.get("trend"), dict)]
+    no_bars_rows = [entry for entry in no_bars["menu"] if is_trend_row(entry)]
+    no_bars_charts = [entry.get("trend") for entry in no_bars_rows]
     expect(no_bars_charts == [entry.get("trend") for entry in chart_rows],
            "关闭进度条不应影响趋势曲线")
+    expect(all("meter" not in entry for entry in no_bars_rows)
+           and all(LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12)
+                   <= trend_text_limit for entry in no_bars_rows),
+           "关闭进度条时趋势行不应撑宽或压到曲线：%r" % (
+               [_menu_text(entry) for entry in no_bars_rows],))
+
+    for bar_width in (4, 8, 12):
+        variant = build_payload(
+            deep_merge(cfg, {"display": {"showBars": True, "barWidth": bar_width}}),
+            cursor, None, False, deepseek, None, False,
+            codex, None, False, claude, None, False, agy, None, False,
+            trends=trends)
+        variant_rows = [entry for entry in variant["menu"]
+                        if entry.get("style") == "note" and isinstance(entry.get("trend"), dict)]
+        expect(len(variant_rows) == len(chart_rows)
+               and all(entry.get("meter") == bar_width * METER_CELL_PT
+                       and LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12)
+                       <= trend_text_limit for entry in variant_rows),
+               "不同进度条宽度下趋势曲线应同宽且文字不撑宽：%d" % bar_width)
+        no_bar_variant = build_payload(
+            deep_merge(cfg, {"display": {"showBars": False, "barWidth": bar_width}}),
+            cursor, None, False, deepseek, None, False,
+            codex, None, False, claude, None, False, agy, None, False,
+            trends=trends)
+        no_bar_variant_rows = [entry for entry in no_bar_variant["menu"]
+                               if entry.get("style") == "note"
+                               and isinstance(entry.get("trend"), dict)]
+        expect(len(no_bar_variant_rows) == len(chart_rows)
+               and all("meter" not in entry
+                       and LABEL_TAB + text_width(_menu_text(entry).lstrip("\t"), 12)
+                       <= trend_text_limit for entry in no_bar_variant_rows),
+               "关闭进度条并改变宽度后趋势行不应撑宽：%d" % bar_width)
 
     tmp = tempfile.mkdtemp()
     try:
@@ -4642,7 +4698,7 @@ def _expect_trend_display(expect):
             cfg, cursor, None, False, deepseek, None, False,
             codex, None, False, claude, None, False, agy, None, False,
             trends=built)
-        expect(any("趋势" in _menu_text(entry) for entry in with_trends["menu"]),
+        expect(any(is_trend_row(entry) for entry in with_trends["menu"]),
                "build_trends 的结果应进入详情")
 
         blocked = os.path.join(tmp, "blocked-file")

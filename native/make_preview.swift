@@ -112,8 +112,7 @@ private func trendRow(_ conclusion: String, values: [Double], tone: String) -> [
         "size": 12,
         "tabs": [labelTab],
         "segments": [
-            segment("\t趋势  ", tone: "secondary"),
-            segment(conclusion, tone: tone, emphasis: "semibold"),
+            segment("\t\(conclusion)", tone: tone, emphasis: "semibold"),
         ],
         "meter": meterWidth,
         "trend": ["values": values, "tone": tone],

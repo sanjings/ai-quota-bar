@@ -337,13 +337,50 @@ private final class MenuTrendRowView: MenuInfoRowView {
     private let chartHeight: CGFloat
     private let stroke: NSColor
 
+    /// 长结论按可用宽度截断并加省略号，避免压到右侧曲线，也不撑宽菜单行。
+    private static func fittedContent(
+        _ content: NSAttributedString,
+        maxWidth: CGFloat
+    ) -> NSAttributedString {
+        guard maxWidth > 0 else { return NSAttributedString() }
+        guard content.size().width > maxWidth else { return content }
+        let attributes: [NSAttributedString.Key: Any]
+        if content.length > 0 {
+            attributes = content.attributes(at: content.length - 1, effectiveRange: nil)
+        } else {
+            attributes = [:]
+        }
+        let ellipsis = NSAttributedString(string: "…", attributes: attributes)
+        var low = 0
+        var high = content.length
+        while low < high {
+            let mid = (low + high + 1) / 2
+            let candidate = NSMutableAttributedString(
+                attributedString: content.attributedSubstring(
+                    from: NSRange(location: 0, length: mid)))
+            candidate.append(ellipsis)
+            if candidate.size().width <= maxWidth {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        let fitted = NSMutableAttributedString(
+            attributedString: content.attributedSubstring(
+                from: NSRange(location: 0, length: low)))
+        fitted.append(ellipsis)
+        return fitted
+    }
+
     init(content: NSAttributedString,
          values: [Double],
          chartOrigin: CGFloat,
          chartWidth: CGFloat,
          chartHeight: CGFloat,
+         textLimit: CGFloat,
          stroke: NSColor) {
-        self.content = content
+        let fitted = Self.fittedContent(content, maxWidth: textLimit)
+        self.content = fitted
         self.points = TrendChartLayout.points(
             values: values,
             width: Double(chartWidth),
@@ -355,7 +392,7 @@ private final class MenuTrendRowView: MenuInfoRowView {
         self.stroke = stroke
         super.init(frame: .zero)
         frame = MenuRowMetrics.frame(
-            for: content,
+            for: fitted,
             minimumTextWidth: chartOrigin + chartWidth)
     }
 
@@ -898,6 +935,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             let percentEdge = entry.tabsRight?.max()
             let meterOrigin = MenuDetailLayout.meterOrigin(percentRight: percentEdge)
             let meterWidth = entry.meter ?? MenuDetailLayout.defaultMeterPoints
+            let trendTextLimit = CGFloat(MenuDetailLayout.trendTextLimit(percentRight: percentEdge))
             let minimumTextWidth = CGFloat(entry.tabsRight?.max() ?? 0)
             // 不能点的信息行自绘，避免禁用态把标题和说明洗灰。
             // sub 仍走系统项：MenuRowView 不认 indentationLevel。
@@ -913,8 +951,9 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                     content: text,
                     values: trend.values,
                     chartOrigin: CGFloat(meterOrigin),
-                    chartWidth: CGFloat(MenuDetailLayout.defaultMeterPoints),
+                    chartWidth: CGFloat(meterWidth),
                     chartHeight: CGFloat(TrendChartLayout.defaultHeight),
+                    textLimit: trendTextLimit,
                     stroke: menuNSColor(rgb))
             } else if MenuDetailLayout.showsMeter(
                 progress: entry.progress, meter: meterWidth, actionable: isActionable) {

@@ -99,6 +99,12 @@ struct MenuDetailLayoutSelfTestMain {
         try expect(MenuDetailLayout.meterOrigin(percentRight: 168) == 180, "进度应紧挨百分比右缘")
         try expect(MenuDetailLayout.meterOrigin(percentRight: nil) > MenuDetailLayout.percentRight + 8,
                    "进度轨和数字贴得太近")
+        try expect(MenuDetailLayout.trendTextLimit(percentRight: nil) == 172,
+                   "趋势文字应在曲线左缘前留出空隙")
+        try expect(MenuDetailLayout.trendTextLimit(percentRight: 168) == 172,
+                   "趋势文字右缘应和进度列保持同一基线")
+        try expect(MenuDetailLayout.trendTextLimit(percentRight: -20) == 0,
+                   "没有可用宽度时不应返回负数")
 
         try expect(MenuDetailLayout.fraction(-5) == 0, "负数进度应是空轨")
         try expect(MenuDetailLayout.fraction(0) == 0, "0% 填充应为 0")

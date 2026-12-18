@@ -25,9 +25,15 @@ enum MenuDetailLayout {
     static let meterGap: Double = 12
     static let defaultMeterPoints: Double = 112
     static let barHeight: Double = 6
+    static let trendTextGap: Double = 8
 
     static func meterOrigin(percentRight: Double?) -> Double {
         (percentRight ?? self.percentRight) + meterGap
+    }
+
+    /// 趋势行文字（含前导 tab）在曲线左缘前保留一段空隙，避免与曲线重叠。
+    static func trendTextLimit(percentRight: Double?) -> Double {
+        max(0, meterOrigin(percentRight: percentRight) - trendTextGap)
     }
 
     /// 0...100 收成 0...1。非数字当成空轨。

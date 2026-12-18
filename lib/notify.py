@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 # 同一指纹在恢复之后，至少隔这么久才允许再发。
 # 阈值、级别或重置周期变了不等这 30 分钟：调低阈值后下一轮就要能收到。
@@ -191,7 +192,34 @@ def _claude_window_alert(level_fn, metric, key, window, warn, danger):
         window.get("resetsAt") or 0, warn, danger)
 
 
-def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None, agy=None):
+def _commandcode_window_alert(level_fn, metric, key, window, warn, danger):
+    if not isinstance(window, dict) or window.get("error"):
+        return None
+    pct = window.get("pct")
+    reset = window.get("resetsAt")
+    try:
+        pct_value = float(pct)
+        reset_value = float(reset)
+    except (TypeError, ValueError):
+        return None
+    if pct_value != pct_value or pct_value < 0:
+        return None
+    if reset_value != reset_value or reset_value <= 0:
+        return None
+    if reset_value <= time.time():
+        return None
+    exceeded = window.get("exceeded") is True or pct_value >= 100.0
+    effective_level = (
+        (lambda _pct, _warn, _danger: "danger")
+        if exceeded else level_fn
+    )
+    return _usage_alert(
+        effective_level, "Command Code", metric, key, pct_value,
+        reset_value, warn, danger)
+
+
+def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None, agy=None,
+                   commandcode=None):
     """当前越线项。level_fn 必须是 report.level，百分比比较不在这里重写。
 
     合计、两个模型池、Grok Bot 各自一条。菜单栏那一列的颜色只用池子和
@@ -259,6 +287,14 @@ def collect_alerts(cfg, cursor, deepseek, codex, level_fn, claude=None, agy=None
                 level_fn, "Antigravity", str(bucket.get("label") or bucket_id),
                 "agy." + bucket_id,
                 bucket.get("usedPct"), bucket.get("resetsAt") or 0, warn, danger))
+
+    if isinstance(commandcode, dict) and not commandcode.get("error"):
+        add(_commandcode_window_alert(
+            level_fn, "5小时额度", "commandcode.fiveHour",
+            commandcode.get("fiveHour"), warn, danger))
+        add(_commandcode_window_alert(
+            level_fn, "周额度", "commandcode.weekly",
+            commandcode.get("weekly"), warn, danger))
 
     add(_deepseek_alert(deepseek, low_balance))
     return alerts
@@ -579,6 +615,44 @@ def self_test():
     }, level)
     jitter_again, _ = plan_notifications(jitter_next, jitter_ledger, True, 3_060, REARM_SECONDS)
     expect(jitter_again == [], "重置时间差几秒不再发")
+
+    # Command Code：5 小时 / 每周走同一套阈值与去重，周期隔离，月度不参与。
+    cc_future = int(time.time()) + 3600
+    cc_cfg = report.deep_merge(cfg, {
+        "commandcode": {"enabled": True, "menu": True, "detail": True},
+    })
+    cc_data = {
+        "error": None,
+        "fiveHour": {"pct": 60.0, "resetsAt": cc_future, "exceeded": False},
+        "weekly": {"pct": 95.0, "resetsAt": cc_future + 7200, "exceeded": False},
+        "monthly": {"kind": "percent", "pct": 100.0, "exceeded": True},
+    }
+    cc_payload = report.build_payload(
+        cc_cfg, None, None, False, None, None, False, None, None, False,
+        commandcode=cc_data)
+    cc_keys = [item["key"] for item in cc_payload["alerts"]]
+    expect(cc_keys == ["commandcode.fiveHour", "commandcode.weekly"],
+           "Command Code 通知只含 5 小时 / 每周：%r" % (cc_keys,))
+    expect(cc_payload["alerts"][0]["source"] == "Command Code"
+           and cc_payload["alerts"][0]["level"] == "warn"
+           and cc_payload["alerts"][1]["level"] == "danger",
+           "Command Code 通知来源或级别不对：%r" % (cc_payload["alerts"],))
+    cc_deliver, cc_ledger = plan_notifications(
+        cc_payload["alerts"], {"sent": {}}, True, 10, REARM_SECONDS)
+    expect(len(cc_deliver) == 2, "Command Code 首次越线应发两条")
+    cc_again, _ = plan_notifications(
+        cc_payload["alerts"], cc_ledger, True, 10 + 3600, REARM_SECONDS)
+    expect(cc_again == [], "Command Code 同周期同阈值不重复发")
+    cc_new = dict(cc_data)
+    cc_new["fiveHour"] = dict(cc_data["fiveHour"], resetsAt=cc_future + 18000)
+    cc_new_payload = report.build_payload(
+        cc_cfg, None, None, False, None, None, False, None, None, False,
+        commandcode=cc_new)
+    cc_cycled, _ = plan_notifications(
+        cc_new_payload["alerts"], cc_ledger, True, 10 + 20, REARM_SECONDS)
+    expect(len(cc_cycled) == 1 and cc_cycled[0]["key"] == "commandcode.fiveHour"
+           and cc_cycled[0]["cycle"] == str(cc_future + 18000),
+           "Command Code 窗口重置后应立即进入新周期：%r" % (cc_cycled,))
 
     # 开关关掉：不发，也不把当前越线记成已发。
     quiet_deliver, quiet_ledger = plan_notifications(primary, {"sent": {}}, False, 3_000, REARM_SECONDS)

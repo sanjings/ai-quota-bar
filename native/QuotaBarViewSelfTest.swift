@@ -33,7 +33,7 @@ private let columns: [QuotaColumn] = [
     QuotaColumn(label: "Cursor", value: "61% / 24%"),
     QuotaColumn(label: "DeepSeek", value: "¥88.60"),
     QuotaColumn(label: "Antigravity", value: "12% / 34%"),
-    QuotaColumn(label: "Command Code", value: "12% / 34%"),
+    QuotaColumn(label: "CommandCode", value: "0% / 28%"),
 ]
 
 private func makeSyntheticStatusItem(width: CGFloat) throws -> SyntheticStatusItem {
@@ -138,6 +138,15 @@ struct QuotaBarViewSelfTestMain {
         try expect(item.bar.frame.height == barHeight,
                    "视图应覆盖状态栏项窗口高度: \(item.bar.frame)")
         try expectHitsWholeItem(item)
+
+        // 菜单栏列标题 CommandCode 应按字体实测宽度完整分配，不截断。
+        let labelOnly = QuotaBarView()
+        labelOnly.content = .columns([QuotaColumn(label: "CommandCode", value: "0%")])
+        let labelFont = NSFont.systemFont(ofSize: 7, weight: .light)
+        let labelWidth = ceil(("CommandCode" as NSString)
+            .size(withAttributes: [.font: labelFont]).width)
+        try expect(labelOnly.intrinsicContentSize.width >= labelWidth,
+                   "CommandCode 列宽小于标签宽度: \(labelOnly.intrinsicContentSize.width) < \(labelWidth)")
 
         // 2. 左侧第一列、原占位宽度之后的列、列间空白和右端都命中同一个视图。
         for x in [0.5, placeholderWidth + 2, columnsWidth / 2, columnsWidth - 0.5] as [CGFloat] {

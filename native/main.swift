@@ -69,6 +69,13 @@ private struct SegmentEntry: Decodable {
     let tabular: Bool?
 }
 
+private struct TrendEntry: Decodable {
+    /// 按时间升序的原始数值（百分比或余额）。
+    let values: [Double]
+    /// 曲线颜色：ok / warn / danger。
+    let tone: String?
+}
+
 private struct MenuEntry: Decodable {
     let kind: String
     let title: String?
@@ -82,6 +89,8 @@ private struct MenuEntry: Decodable {
     /// 动作的附加参数：DeepSeek / Claude 的 Keychain 服务名
     /// （对应 config.json 里各自的 keychainService，改配置无需重编译）
     let service: String?
+    /// 「去设置…」对应的数据源 key（codex / claude / agy / cursor / deepseek）
+    let source: String?
     let refresh: Bool?
     /// tab 停靠位（pt）：title 里的 \t 会吸附到这些位置，用于菜单多列对齐。
     /// 空格补齐对 CJK 无效（苹方回退宽度 ≠ 2×等宽 ASCII），tab 是系统级对齐。
@@ -99,6 +108,8 @@ private struct MenuEntry: Decodable {
     let progress: Double?
     /// 进度轨宽度（pt）。配合 progress 使用。
     let meter: Double?
+    /// 趋势行的迷你曲线数据。没有或数据不足时不画。
+    let trend: TrendEntry?
 }
 
 private struct CredentialEntry: Decodable {
@@ -316,6 +327,73 @@ private final class MenuMeterRowView: MenuInfoRowView {
 }
 
 // MARK: - 应用主体
+
+/// 趋势行：左侧说明文字，右侧画一条细小的消耗曲线。
+private final class MenuTrendRowView: MenuInfoRowView {
+    private let content: NSAttributedString
+    private let points: [TrendChartPoint]
+    private let chartOrigin: CGFloat
+    private let chartWidth: CGFloat
+    private let chartHeight: CGFloat
+    private let stroke: NSColor
+
+    init(content: NSAttributedString,
+         values: [Double],
+         chartOrigin: CGFloat,
+         chartWidth: CGFloat,
+         chartHeight: CGFloat,
+         stroke: NSColor) {
+        self.content = content
+        self.points = TrendChartLayout.points(
+            values: values,
+            width: Double(chartWidth),
+            height: Double(chartHeight),
+            inset: 1)
+        self.chartOrigin = chartOrigin
+        self.chartWidth = chartWidth
+        self.chartHeight = chartHeight
+        self.stroke = stroke
+        super.init(frame: .zero)
+        frame = MenuRowMetrics.frame(
+            for: content,
+            minimumTextWidth: chartOrigin + chartWidth)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        MenuRowMetrics.draw(content, in: bounds)
+        guard points.count >= 2 else { return }
+        let originX = MenuRowMetrics.leadingInset + chartOrigin
+        let originY = (bounds.height - chartHeight) / 2
+        let path = NSBezierPath()
+        for (index, point) in points.enumerated() {
+            let location = NSPoint(
+                x: originX + CGFloat(point.x),
+                y: originY + CGFloat(point.y))
+            if index == 0 {
+                path.move(to: location)
+            } else {
+                path.line(to: location)
+            }
+        }
+        path.lineWidth = 1.5
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        stroke.setStroke()
+        path.stroke()
+        if let last = points.last {
+            let dot = NSRect(
+                x: originX + CGFloat(last.x) - 1.5,
+                y: originY + CGFloat(last.y) - 1.5,
+                width: 3,
+                height: 3)
+            stroke.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+        }
+    }
+}
 
 final class QuotaBarApp: NSObject, NSApplicationDelegate {
 
@@ -653,6 +731,16 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
+        showSettings(focus: nil)
+    }
+
+    @objc private func openSettingsFromMenu(_ sender: NSMenuItem) {
+        let source = (sender.representedObject as? String)
+            .flatMap(OnboardingGuide.Source.init(rawValue:))
+        showSettings(focus: source)
+    }
+
+    private func showSettings(focus: OnboardingGuide.Source?) {
         guard let path = ConfigStore.configPath(besideScript: scriptPath) else {
             showMessage(
                 "找不到配置",
@@ -662,28 +750,49 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         }
         // 菜单收起会让这个无 Dock 的 App 失活，同步开窗口会被一起藏起来。
         DispatchQueue.main.async { [weak self] in
-            SettingsWindowController.show(configPath: path, onSaved: { [weak self] in
-                QuotaNotifier.allowPromptAgain()
-                self?.refresh()
-            }, onCheckUpdate: { [weak self] done in
-                self?.checkForRelease { outcome in
-                    done(Self.releaseStatus(outcome))
-                }
-            }, credentialStatus: { [weak self] kind, service in
-                self?.credentialStatus(for: kind, service: service) ?? .missing
-            }, onConfigureCredential: { [weak self] kind, service, done in
-                guard let self else {
-                    done(false)
-                    return
-                }
-                let spec: CredentialSpec
-                switch kind {
-                case .claude: spec = Self.claudeSpec
-                case .cursor: spec = Self.cursorSpec
-                case .deepseek: spec = Self.deepseekSpec
-                }
-                done(self.configureCredential(spec, service: service))
-            })
+            SettingsWindowController.show(
+                configPath: path,
+                initialGuideSource: focus,
+                onSaved: { [weak self] in
+                    QuotaNotifier.allowPromptAgain()
+                    self?.refresh()
+                },
+                onCheckUpdate: { [weak self] done in
+                    self?.checkForRelease { outcome in
+                        done(Self.releaseStatus(outcome))
+                    }
+                },
+                credentialStatus: { [weak self] kind, service in
+                    self?.credentialStatus(for: kind, service: service) ?? .missing
+                },
+                onConfigureCredential: { [weak self] kind, service, done in
+                    guard let self else {
+                        done(false)
+                        return
+                    }
+                    let spec: CredentialSpec
+                    switch kind {
+                    case .claude: spec = Self.claudeSpec
+                    case .cursor: spec = Self.cursorSpec
+                    case .deepseek: spec = Self.deepseekSpec
+                    }
+                    done(self.configureCredential(spec, service: service))
+                },
+                environmentStatus: { source in
+                    Self.environmentStatus(for: source)
+                })
+        }
+    }
+
+    /// 引导用的本机环境检查，只查本地文件/可执行文件，不发网络请求。
+    private static func environmentStatus(
+        for source: OnboardingGuide.Source
+    ) -> SettingsFormLayout.CredentialStatus {
+        switch source {
+        case .codex, .agy:
+            return OnboardingGuide.Environment.configured(source) ? .configured : .missing
+        case .claude, .cursor, .deepseek:
+            return .missing
         }
     }
 
@@ -795,6 +904,18 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
             // 可点行永远不用自绘视图，刷新和配置才能点。
             if isActionable || entry.kind == "sub" {
                 item.attributedTitle = text
+            } else if let trend = entry.trend, trend.values.count >= 2 {
+                let tone = trend.tone ?? "ok"
+                let rgb = MenuDetailLayout.textColor(tone: tone, dark: isDarkAppearance)
+                    ?? MenuDetailLayout.textColor(tone: "ok", dark: isDarkAppearance)!
+                item.attributedTitle = text
+                item.view = MenuTrendRowView(
+                    content: text,
+                    values: trend.values,
+                    chartOrigin: CGFloat(meterOrigin),
+                    chartWidth: CGFloat(MenuDetailLayout.defaultMeterPoints),
+                    chartHeight: CGFloat(TrendChartLayout.defaultHeight),
+                    stroke: menuNSColor(rgb))
             } else if MenuDetailLayout.showsMeter(
                 progress: entry.progress, meter: meterWidth, actionable: isActionable) {
                 item.attributedTitle = text
@@ -832,6 +953,11 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                     item.action = #selector(configureClaudeKey(_:))
                     if let service = entry.service {
                         item.representedObject = service
+                    }
+                case "open-settings":
+                    item.action = #selector(openSettingsFromMenu(_:))
+                    if let source = entry.source {
+                        item.representedObject = source
                     }
                 default:
                     break
@@ -1131,10 +1257,25 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 }
 
+#if PREVIEW
+extension QuotaBarApp {
+    static func previewMenu(payloadJSON: String, target: QuotaBarApp) -> NSMenu? {
+        guard let data = payloadJSON.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data)
+        else { return nil }
+        return buildMenu(payload, target: target)
+    }
+}
+#endif
+
 // MARK: - 入口
 
+#if PREVIEW
+PreviewMain.run()
+#else
 let application = NSApplication.shared
 let appDelegate = QuotaBarApp()
 application.delegate = appDelegate
 application.setActivationPolicy(.accessory)
 application.run()
+#endif

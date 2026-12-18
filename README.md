@@ -1,5 +1,9 @@
 # Wane
 
+![Wane 菜单栏与下拉详情预览](docs/preview.png)
+
+上图由应用现有 Swift UI 离屏渲染，数值为合成演示数据（ChatGPT 42%、Claude 28%、Cursor 61%、DeepSeek ¥88.60），不读取真实额度或账户。
+
 Watch your AI quotas wax and wane — right from the macOS menu bar.
 
 在 macOS 菜单栏查看 ChatGPT、Claude、Cursor、DeepSeek 等 AI 额度与余额。
@@ -29,13 +33,42 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题是「ChatGPT」。
 
-点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
+点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。有本地历史时，详情还会在每个有数据的计费窗口下显示趋势曲线与按当前速度估算的「预计剩余 …」或「本窗口够用」；样本不足时会明确提示，不给出估算数字。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 ---
 
 ## 从 Release 安装
 
 仓库已由 `ai-quota-bar` 更名为 `wane`（旧链接自动跳转）。v0.3.0 及更早版本内置的「允许立即安装」下载路径写死旧仓库名而失效，请到 Release 页面手动下载新包。
+
+### 一行安装
+
+在终端执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash
+```
+
+脚本会查询[最新正式 Release](https://github.com/sanjings/wane/releases/latest)（不含预发布和草稿），下载 `Wane-<版本>-macos.zip` 与同名 `.sha256`，校验通过后解压到 `~/Applications/Wane/`，去掉隔离属性并打开 `Wane.app`。重复安装或升级会替换 `~/Applications/Wane/` 里的程序文件，但保留同目录的 `config.json` 与 `cache/`。校验不匹配、下载失败或 zip 结构异常时会给出错误提示并以非 0 退出，不改动现有安装。
+
+可以用参数或环境变量指定安装目录和版本，或使用本地 zip 离线安装：
+
+| 参数 | 环境变量 | 说明 |
+|---|---|---|
+| `--install-dir DIR` | `WANE_INSTALL_DIR` | 安装目录，默认 `~/Applications/Wane` |
+| `--version VERSION` | `WANE_VERSION` | 指定正式版本，如 `0.4.0` 或 `v0.4.0`；默认最新正式 Release |
+| `--zip FILE` | `WANE_ZIP` | 使用本地 zip 替代在线下载，默认找同名 `.sha256` |
+| `--sha256 FILE` | `WANE_SHA256` | 指定本地校验文件，配合 `--zip` 使用 |
+| `--no-open` | `WANE_NO_OPEN=1` | 安装后不自动打开 `Wane.app` |
+
+通过管道执行时参数用 `bash -s --` 传入；已经克隆仓库也可以直接运行 `bash scripts/install.sh`。例如：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash -s -- --install-dir "$HOME/Applications/Wane"
+curl -fsSL https://raw.githubusercontent.com/sanjings/wane/main/scripts/install.sh | bash -s -- --zip ./Wane-0.3.0-macos.zip
+```
+
+### 手动安装（备选）
 
 可下载的预编译包见 [最新 Release](https://github.com/sanjings/wane/releases/latest)。`v0.2.1` 是第一个带设置面板、完整自动更新、额度通知和 Claude 的预编译包。[v0.1.0](https://github.com/sanjings/wane/releases/tag/v0.1.0) 只有源码包，[v0.2.0-rc.1](https://github.com/sanjings/wane/releases/tag/v0.2.0-rc.1) 是预发布，都不是当前下载入口。正式版 `v0.2.0` 已经发布。
 
@@ -150,11 +183,19 @@ Cursor 登录态踢掉。若在 Cursor 里退出登录/重新登录，旧 token 
 四个数据源**互相独立**：其中一个失效时，其余照常显示，失效的那项会给出文字提示而非中断整个组件。
 Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没有这笔额度时，只是不显示 Grok Bot，Cursor 双池仍用这次结果。
 
+### 本地用量趋势
+
+每次成功取数（不是缓存命中或降级缓存）后，按当前开启的数据源分别把已用百分比或余额追加到 `cache/history/<数据源>.json`。每个计费窗口单独一条系列，重置时间变化时旧窗口的点会被丢弃。每个系列最多保留最近 240 点，每个数据源最多 32 个系列，超过 7 天的点会清理；写入和读取时都会执行这套清理。历史只依赖本机已经取到的数据，不新增任何网络请求，也不改变 401/403 熔断、429 退避和 60 秒抓取缓存下限。关闭或隐藏的数据源不记录；历史文件读写失败不影响取数、菜单和通知。
+
+详情里的预计耗尽按最近 1 小时的样本速度计算（近 1 小时不够时退回本窗口样本），至少需要 2 个样本且跨度达到 5 分钟；刚好在重置时刻达到 100% 也算「本窗口够用」。余额则按余额下降速度估算，余额上升或不变时不估算耗尽。
+
 ---
 
 ## 配置
 
 从菜单栏下拉打开「设置 Settings」，或直接编辑同目录的 `config.json`（改完无需重启，下一次刷新自动生效）。这个文件只在本机，不进仓库；仓库里的 `config.example.json` 是同一份默认值，打安装包时会放成 `config.json`。
+
+首次打开设置，或所有数据源都未配置时，设置窗顶部会显示分步配置引导：逐个数据源说明「为什么需要」「怎么获得」「填入后立即验证」，每一步都可以跳过。全部跳过或完成配置后引导不再自动出现，之后可用窗口顶部的「重新打开配置引导」再看。引导状态只记在本机偏好设置里，不写入 `config.json`，也不改变钥匙串读写与取数逻辑。下拉详情里未配置或配置无效的数据源会多一行「去设置…」，点开即进入设置里的配置引导。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -412,21 +453,28 @@ ChatGPT 部分停在旧值属正常（见上文「ChatGPT 数据的边界」）�
   ├── config.example.json      # 配置模板（进仓库）。安装包里会放成 config.json
   ├── config.json              # 本机配置（git 忽略，设置面板写这里）
   ├── scripts/
-  │   └── cursor-token.sh      # 交互式配置 Cursor token 到 Keychain（含验证）
+  │   ├── cursor-token.sh      # 交互式配置 Cursor token 到 Keychain（含验证）
+  │   └── install.sh           # 一行安装脚本：从 Release 下载、校验并安装到 ~/Applications/Wane/
   ├── cache/state.json         # 运行时缓存（失败时降级显示用，git 忽略）
   ├── cache/notify-ledger.json # 已发过的额度通知（git 忽略，不含凭证）
+  ├── cache/history/           # 按数据源分开的本地用量历史（git 忽略）
+  │   └── <数据源>.json         #   每源独立；容量上限与 7 天过期清理
   ├── native/                  # 原生 App
   │   ├── main.swift           #   程序主体（脚本定位、定时刷新、菜单构建）
   │   ├── QuotaNotifier.swift  #   系统通知和权限引导
   │   ├── UpdateCheck.swift    #   后台询问最新正式 Release；「立即更新」时下载并校验
   │   ├── QuotaBarView.swift   #   菜单栏自绘视图（外观参数在此）
+  │   ├── TrendChartLayout.swift # 详情趋势行的迷你曲线几何（可单独自测）
   │   ├── make_icon.swift      #   App 图标生成器（代码绘制，可复现）
+  │   ├── make_preview.swift   #   README 预览图离屏渲染器（合成数据，仅 -D PREVIEW 编译）
   │   ├── AppIcon.iconset/     #   图标中间产物（git 忽略，make_icon 生成）
   │   ├── AppIcon.icns         #   构建用图标（iconutil 生成，git 忽略）
   │   ├── Info.plist           #   LSUIElement=1（无 Dock 图标）；最低系统 12.0
   │   ├── build.sh             #   编译 + 打包（拷贝已有的 AppIcon.icns，不负责生成）
   │   ├── package.sh           #   生成 Release zip（图标 + build.sh + 同层脚本）
   │   └── Wane.app           #   应用本体（构建产物，git 忽略）
+  ├── docs/
+  │   └── preview.png          #   README 2x 产品预览（离屏渲染，合成演示数据）
   ├── SECURITY.md              # 凭证处理与数据流向声明
   └── README.md                # 本文件
   ```
@@ -451,6 +499,8 @@ bash native/build.sh
 
 **修改通知权限引导** → 改 `native/QuotaNotifier.swift`，然后 `bash native/build.sh`。
 
+**重新生成 README 预览图** → 改 `native/make_preview.swift`（只用完全合成的演示数据），在仓库根目录按该文件头的 `swiftc -O -D PREVIEW` 命令编译后运行，输出到 `docs/preview.png`。离屏渲染，不启动 App，也不创建真实菜单栏项。
+
 **重新生成图标** → 改 `native/make_icon.swift`（深色 squircle、白色月牙与光晕参数在文件里），然后在仓库根目录执行与「快速开始」相同的三步。`build.sh` 不会调用 `iconutil`，只拷贝已经生成的 `native/AppIcon.icns`：
 
 ```bash
@@ -474,11 +524,12 @@ security delete-generic-password -s claude-session-key    # 若配置过 Claude 
 
 ## 持续集成
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `ubuntu-latest` 上跑。当前只做三项检查：Python 编译检查（`py_compile`）、shell 语法检查（`bash -n`），以及 macOS 应用源文件和 `Info.plist` 的结构检查。
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `ubuntu-latest` 和 `macos-latest` 两个 runner 上跑。`push` 到任意分支，以及目标为 `main` 的 `pull_request`，都会触发这两个任务。
 
-菜单栏应用是 Swift，依赖 Xcode 和 macOS SDK。这条流水线故意不完整编译它，也不运行 `native/build.sh`。一次绿色的 CI 只说明上面三项通过，并不表示 macOS 构建已经验证过。本机仍按「快速开始」在 macOS 上编译。
+- `ubuntu-latest`：Python 编译检查（`py_compile`）、shell 语法检查（`bash -n`），以及 macOS 应用源文件和 `Info.plist` 的结构检查。
+- `macos-latest`：在干净检出上按「快速开始」先生成 `native/AppIcon.icns`，再执行 `bash native/build.sh` 真实编译并校验 `Wane.app`；随后运行全部 Swift 自测（`MenuDetailLayout`、`SettingsConfig`、`SettingsFormLayout`、`OnboardingGuide`、`TrendChartLayout`）和 `lib/release_check.py`、`lib/report.py`、`lib/notify.py` 的 Python 自测。
 
-打版本 tag 时另有一条流水线：[`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `macos-latest` 上执行 `bash native/package.sh`，把 zip 挂到同名 Release。它不替代上面的 ubuntu 检查。
+打版本 tag 时另有一条流水线：[`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `macos-latest` 上执行 `bash native/package.sh`，把 zip 挂到同名 Release。它不替代上面的 CI 检查。
 
 ---
 

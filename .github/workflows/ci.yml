@@ -2,7 +2,8 @@ name: CI
 
 # push：任意分支（含 PR 分支本身）每次推送都跑。
 # pull_request：目标为 main 的 PR（含同步更新）再跑一次。
-# 不编译 Swift：ubuntu 没有 Xcode / macOS SDK，完整构建见 PR 说明。
+# ubuntu：Python / shell / 原生结构检查。
+# macos：真实编译 Swift、运行 Swift 自测与 Python 自测。
 on:
   push:
   pull_request:
@@ -65,6 +66,7 @@ jobs:
           required=(
             ./quota.1m.sh
             ./scripts/cursor-token.sh
+            ./scripts/install.sh
             ./native/build.sh
             ./native/package.sh
           )
@@ -97,12 +99,16 @@ jobs:
               Path("native/main.swift"),
               Path("native/MenuDetailLayout.swift"),
               Path("native/MenuDetailLayoutSelfTest.swift"),
+              Path("native/TrendChartLayout.swift"),
+              Path("native/TrendChartLayoutSelfTest.swift"),
               Path("native/QuotaBarView.swift"),
               Path("native/UpdateCheck.swift"),
               Path("native/SettingsConfig.swift"),
               Path("native/SettingsConfigSelfTest.swift"),
               Path("native/SettingsFormLayout.swift"),
               Path("native/SettingsFormLayoutSelfTest.swift"),
+              Path("native/OnboardingGuide.swift"),
+              Path("native/OnboardingGuideSelfTest.swift"),
               Path("native/SettingsWindow.swift"),
               Path("native/QuotaNotifier.swift"),
               Path("native/make_icon.swift"),
@@ -119,7 +125,7 @@ jobs:
           build = Path("native/build.sh").read_text(encoding="utf-8")
           if "swiftc" not in build:
               sys.exit("native/build.sh does not invoke swiftc")
-          for name in ("MenuDetailLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
+          for name in ("MenuDetailLayout.swift", "TrendChartLayout.swift", "UpdateCheck.swift", "SettingsConfig.swift", "SettingsFormLayout.swift", "OnboardingGuide.swift", "SettingsWindow.swift", "QuotaNotifier.swift"):
               if name not in build:
                   sys.exit(f"native/build.sh does not compile {name}")
           if "UserNotifications" not in build:
@@ -128,8 +134,12 @@ jobs:
               sys.exit("native/build.sh must not compile SettingsConfigSelfTest.swift")
           if "MenuDetailLayoutSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile MenuDetailLayoutSelfTest.swift")
+          if "TrendChartLayoutSelfTest.swift" in build:
+              sys.exit("native/build.sh must not compile TrendChartLayoutSelfTest.swift")
           if "SettingsFormLayoutSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile SettingsFormLayoutSelfTest.swift")
+          if "OnboardingGuideSelfTest.swift" in build:
+              sys.exit("native/build.sh must not compile OnboardingGuideSelfTest.swift")
 
           package = Path("native/package.sh").read_text(encoding="utf-8")
           for token in ("build.sh", "ditto", "quota.1m.sh", "release_check.py", "notify.py"):
@@ -147,5 +157,67 @@ jobs:
               if actual != value:
                   sys.exit(f"Info.plist {key}={actual!r}, expected {value!r}")
 
-          print("native structure ok; Swift compile skipped (needs macOS/Xcode)")
+          print("native structure ok; Swift compile is covered by the macOS job")
           PY
+
+  macos:
+    name: Swift build and self-tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          swiftc --version
+          xcode-select -p
+
+      - name: Generate AppIcon.icns
+        run: |
+          set -euo pipefail
+          # 按 README「快速开始」的流程从源码生成图标；干净检出没有 AppIcon.icns。
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          swiftc -O native/make_icon.swift -o "$tmp/make_icon"
+          "$tmp/make_icon"
+          iconutil -c icns native/AppIcon.iconset -o native/AppIcon.icns
+          ls -lh native/AppIcon.icns
+
+      - name: Build Wane.app
+        run: |
+          set -euo pipefail
+          bash native/build.sh
+          test -x native/Wane.app/Contents/MacOS/wane
+          codesign --verify --deep --strict native/Wane.app
+          ls -lh native/Wane.app/Contents/MacOS/wane
+
+      - name: Swift self-tests
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          swiftc -parse-as-library -o "$tmp/menu-detail-layout-test" \
+            native/MenuDetailLayout.swift native/MenuDetailLayoutSelfTest.swift
+          "$tmp/menu-detail-layout-test"
+          swiftc -parse-as-library -o "$tmp/settings-config-test" \
+            native/SettingsFormLayout.swift native/SettingsConfig.swift \
+            native/SettingsConfigSelfTest.swift
+          "$tmp/settings-config-test"
+          swiftc -parse-as-library -o "$tmp/settings-form-layout-test" \
+            native/SettingsFormLayout.swift native/SettingsFormLayoutSelfTest.swift
+          "$tmp/settings-form-layout-test"
+          swiftc -parse-as-library -o "$tmp/onboarding-guide-test" \
+            native/SettingsFormLayout.swift native/OnboardingGuide.swift \
+            native/OnboardingGuideSelfTest.swift
+          "$tmp/onboarding-guide-test"
+          swiftc -parse-as-library -o "$tmp/trend-chart-layout-test" \
+            native/TrendChartLayout.swift native/TrendChartLayoutSelfTest.swift
+          "$tmp/trend-chart-layout-test"
+
+      - name: Python self-tests
+        run: |
+          set -euo pipefail
+          python3 lib/release_check.py --self-test
+          python3 lib/report.py --self-test
+          python3 lib/notify.py --self-test

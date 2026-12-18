@@ -37,6 +37,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 STATE_PATH = os.path.join(CACHE_DIR, "state.json")
+HISTORY_DIR = os.path.join(CACHE_DIR, "history")
 
 CURSOR_USAGE_URL = (
     "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
@@ -1402,6 +1403,543 @@ def text_width(s, size):
 
 
 # --------------------------------------------------------------------------
+# 本地用量历史与预计耗尽
+# --------------------------------------------------------------------------
+
+HISTORY_VERSION = 1
+HISTORY_SOURCES = ("codex", "claude", "agy", "cursor", "deepseek")
+# 每个数据源单独一个文件；按系列存当前计费窗口的点。
+# 容量与过期都在每次写入时清理：每个系列最多保留最近 240 点，最多 32 个系列，
+# 超过 7 天的点丢弃。读取展示时也按同样的上限过滤。
+HISTORY_RETENTION_SECONDS = 7 * 24 * 3600
+HISTORY_MAX_POINTS_PER_SERIES = 240
+HISTORY_MAX_SERIES_PER_SOURCE = 32
+HISTORY_RESET_SLACK_SECONDS = 300
+# 预计耗尽至少需要 2 个样本且跨度达到 5 分钟；最近 1 小时有足够样本时优先用近 1 小时。
+HISTORY_MIN_SAMPLES = 2
+HISTORY_MIN_SPAN_SECONDS = 5 * 60
+HISTORY_RATE_WINDOW_SECONDS = 60 * 60
+HISTORY_CHART_POINTS = 24
+
+
+def _finite_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _normalize_history_reset(value):
+    number = _finite_number(value)
+    if number is None or number <= 0:
+        return 0
+    nearest = round(number)
+    if abs(number - nearest) < 1e-6 and abs(nearest) <= 2 ** 53:
+        return int(nearest)
+    return number
+
+
+def _same_history_reset(left, right):
+    left = _normalize_history_reset(left)
+    right = _normalize_history_reset(right)
+    if left == 0 or right == 0:
+        return left == right
+    return abs(float(left) - float(right)) <= HISTORY_RESET_SLACK_SECONDS
+
+
+def _claude_model_series_key(model):
+    raw = model.get("key") if isinstance(model, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        return "model:" + raw.strip()[:128]
+    label = model.get("label") if isinstance(model, dict) else None
+    return "model:" + _clean_label(label, "模型")[:64]
+
+
+def _agy_bucket_series_key(bucket):
+    raw = bucket.get("id") if isinstance(bucket, dict) else None
+    if not (isinstance(raw, str) and raw.strip()):
+        raw = bucket.get("label") if isinstance(bucket, dict) else None
+    return "bucket:" + _clean_label(raw, "bucket")[:64]
+
+
+def _clean_history_point(point):
+    if not isinstance(point, (list, tuple)) or len(point) < 2:
+        return None
+    ts = _finite_number(point[0])
+    value = _finite_number(point[1])
+    if ts is None or value is None:
+        return None
+    return [ts, value]
+
+
+def _merge_history_points(existing, extra=None):
+    points = []
+    for item in existing or []:
+        clean = _clean_history_point(item)
+        if clean is not None:
+            points.append(clean)
+    if extra is not None:
+        clean_extra = _clean_history_point(extra)
+        if clean_extra is not None:
+            points.append(clean_extra)
+    points.sort(key=lambda pair: pair[0])
+    merged = []
+    for ts, value in points:
+        if merged and merged[-1][0] == ts:
+            merged[-1] = [ts, value]
+        else:
+            merged.append([ts, value])
+    if len(merged) > HISTORY_MAX_POINTS_PER_SERIES:
+        merged = merged[-HISTORY_MAX_POINTS_PER_SERIES:]
+    return merged
+
+
+def cleanup_history_document(doc, now=None, source=None):
+    """清理损坏项、过期点和空系列，并把容量收在常量范围内。"""
+    source_name = source
+    if not isinstance(source_name, str) or not source_name:
+        source_name = doc.get("source") if isinstance(doc, dict) else ""
+    if not isinstance(source_name, str):
+        source_name = ""
+    raw_series = doc.get("series") if isinstance(doc, dict) else None
+    if not isinstance(raw_series, dict):
+        raw_series = {}
+    cutoff = None
+    now_value = _finite_number(now)
+    if now_value is not None:
+        cutoff = now_value - HISTORY_RETENTION_SECONDS
+    kept = []
+    for key, entry in raw_series.items():
+        if not isinstance(key, str) or not key or not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind")
+        if kind not in ("percent", "balance"):
+            continue
+        points = _merge_history_points(entry.get("points"))
+        if cutoff is not None:
+            points = [point for point in points if point[0] >= cutoff]
+        if not points:
+            continue
+        series = {
+            "kind": kind,
+            "reset": _normalize_history_reset(entry.get("reset")),
+            "points": points,
+        }
+        if kind == "balance":
+            currency = entry.get("currency")
+            if isinstance(currency, str) and currency.strip():
+                series["currency"] = currency.strip().upper()
+        kept.append((key, points[-1][0], series))
+    if len(kept) > HISTORY_MAX_SERIES_PER_SOURCE:
+        kept.sort(key=lambda item: item[1], reverse=True)
+        kept = kept[:HISTORY_MAX_SERIES_PER_SOURCE]
+    kept.sort(key=lambda item: item[0])
+    return {
+        "version": HISTORY_VERSION,
+        "source": source_name,
+        "series": {key: series for key, _latest, series in kept},
+    }
+
+
+def history_path(source, history_dir=None):
+    if source not in HISTORY_SOURCES:
+        raise ValueError("unknown history source: %s" % source)
+    return os.path.join(history_dir or HISTORY_DIR, source + ".json")
+
+
+def _read_history_document(source, history_dir=None):
+    doc = {"version": HISTORY_VERSION, "source": source, "series": {}}
+    try:
+        with open(history_path(source, history_dir), "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except Exception:
+        return doc
+    if not isinstance(raw, dict):
+        return doc
+    return cleanup_history_document(raw, now=None, source=source)
+
+
+def load_history(source, now=None, history_dir=None):
+    doc = _read_history_document(source, history_dir=history_dir)
+    if now is None:
+        return doc
+    return cleanup_history_document(doc, now=now, source=source)
+
+
+def save_history_document(source, doc, history_dir=None):
+    path = history_path(source, history_dir)
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def append_history_samples(source, metrics, ts, history_dir=None):
+    sample_ts = _finite_number(ts)
+    if sample_ts is None or not isinstance(metrics, dict) or not metrics:
+        return None
+    doc = _read_history_document(source, history_dir=history_dir)
+    series_map = doc.get("series") if isinstance(doc.get("series"), dict) else {}
+    touched = False
+    for key, metric in metrics.items():
+        if not isinstance(key, str) or not key or not isinstance(metric, dict):
+            continue
+        kind = metric.get("kind")
+        if kind not in ("percent", "balance"):
+            continue
+        value = _finite_number(metric.get("value"))
+        if value is None:
+            continue
+        reset = _normalize_history_reset(metric.get("reset"))
+        existing = series_map.get(key)
+        if not isinstance(existing, dict):
+            existing = None
+        if existing is not None and (
+                existing.get("kind") != kind
+                or not _same_history_reset(existing.get("reset"), reset)):
+            existing = None
+        points = _merge_history_points(
+            existing.get("points") if existing else None, [sample_ts, value])
+        series = {"kind": kind, "reset": reset, "points": points}
+        if kind == "balance":
+            currency = metric.get("currency")
+            if isinstance(currency, str) and currency.strip():
+                series["currency"] = currency.strip().upper()
+            elif existing and isinstance(existing.get("currency"), str):
+                series["currency"] = existing["currency"]
+        series_map[key] = series
+        touched = True
+    if not touched:
+        return None
+    reference = sample_ts
+    for entry in series_map.values():
+        if not isinstance(entry, dict):
+            continue
+        points = entry.get("points") or []
+        if points:
+            latest = _finite_number(points[-1][0] if isinstance(points[-1], (list, tuple)) else None)
+            if latest is not None and latest > reference:
+                reference = latest
+    doc = cleanup_history_document(
+        {"version": HISTORY_VERSION, "source": source, "series": series_map},
+        now=reference, source=source)
+    save_history_document(source, doc, history_dir=history_dir)
+    return doc
+
+
+def _percent_metric(value, reset):
+    return {"kind": "percent", "value": float(value), "reset": reset}
+
+
+def collect_history_metrics(source, data, now=None):
+    """把一次成功取数结果收成按系列区分的指标，供历史追加和展示映射共用。"""
+    if source not in HISTORY_SOURCES or not isinstance(data, dict):
+        return {}
+    if data.get("error"):
+        return {}
+    ts = _finite_number(now)
+    if ts is None:
+        ts = time.time()
+    out = {}
+    if source == "codex":
+        for key, pct_key, reset_key in (
+                ("primary", "primaryPct", "primaryResetsAt"),
+                ("secondary", "secondaryPct", "secondaryResetsAt")):
+            value = _finite_number(data.get(pct_key))
+            if value is None or value < 0:
+                continue
+            reset = _normalize_history_reset(data.get(reset_key))
+            if reset and reset <= ts:
+                continue
+            out[key] = _percent_metric(value, reset)
+    elif source == "claude":
+        for key, field in (("session", "session"), ("week", "week"), ("extra", "extra")):
+            window = data.get(field)
+            pct = _window_pct(window) if isinstance(window, dict) else None
+            if pct is None:
+                continue
+            reset = _normalize_history_reset(parse_time(window.get("resetsAt")))
+            if reset and reset <= ts:
+                continue
+            out[key] = _percent_metric(pct, reset)
+        for model in data.get("models") or []:
+            if not isinstance(model, dict):
+                continue
+            pct = _window_pct(model)
+            if pct is None:
+                continue
+            reset = _normalize_history_reset(parse_time(model.get("resetsAt")))
+            if reset and reset <= ts:
+                continue
+            out[_claude_model_series_key(model)] = _percent_metric(pct, reset)
+    elif source == "agy":
+        for bucket in data.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            value = _finite_number(bucket.get("usedPct"))
+            if value is None or value < 0:
+                continue
+            reset = _normalize_history_reset(bucket.get("resetsAt"))
+            if reset and reset <= ts:
+                continue
+            out[_agy_bucket_series_key(bucket)] = _percent_metric(value, reset)
+    elif source == "cursor":
+        cycle_reset = _normalize_history_reset(parse_time(data.get("cycleEnd")))
+        cycle_expired = bool(cycle_reset and cycle_reset <= ts)
+        for key, field in (("models", "modelsPct"), ("other", "otherPct"), ("total", "totalPct")):
+            value = _finite_number(data.get(field))
+            if value is None or value < 0 or cycle_expired:
+                continue
+            out[key] = _percent_metric(value, cycle_reset)
+        grok = data.get("grok")
+        if isinstance(grok, dict):
+            value = _finite_number(grok.get("pct"))
+            reset = _normalize_history_reset(parse_time(grok.get("resetsAt")))
+            if value is not None and value >= 0 and not (reset and reset <= ts):
+                out["grok"] = _percent_metric(value, reset)
+    elif source == "deepseek":
+        total = _finite_number(data.get("total"))
+        if total is None or total < 0:
+            return {}
+        currency = data.get("currency")
+        metric = {"kind": "balance", "value": total, "reset": 0}
+        if isinstance(currency, str) and currency.strip():
+            metric["currency"] = currency.strip().upper()
+        out["balance"] = metric
+    return out
+
+
+def record_histories(cfg, fetched, now, history_dir=None):
+    """按当前开关把各源成功取数写入各自历史；单源失败只记 False，不抛错。"""
+    results = {}
+    if not isinstance(fetched, dict):
+        return results
+    for source in HISTORY_SOURCES:
+        data = fetched.get(source)
+        if not isinstance(data, dict):
+            continue
+        try:
+            menu, detail = source_places(cfg, source, default=(source != "agy"))
+            if not (menu or detail):
+                continue
+            metrics = collect_history_metrics(source, data, now)
+            if not metrics:
+                continue
+            append_history_samples(source, metrics, now, history_dir=history_dir)
+            results[source] = True
+        except Exception:
+            results[source] = False
+    return results
+
+
+def _enough_history_samples(points):
+    return (
+        len(points) >= HISTORY_MIN_SAMPLES
+        and points[-1][0] - points[0][0] >= HISTORY_MIN_SPAN_SECONDS
+    )
+
+
+def _select_history_rate_points(points, now):
+    recent = [point for point in points if point[0] >= now - HISTORY_RATE_WINDOW_SECONDS]
+    if _enough_history_samples(recent):
+        return recent
+    if _enough_history_samples(points):
+        return points
+    return recent if recent else points
+
+
+def trend_summary(kind, points, reset_at, now, currency=None):
+    """按速度估算耗尽时间。样本不足时只返回 insufficient，不给出数字。"""
+    now_value = _finite_number(now)
+    if now_value is None:
+        now_value = time.time()
+    reset = _normalize_history_reset(reset_at)
+    merged = _merge_history_points(points)
+    chosen = _select_history_rate_points(merged, now_value)
+    span = chosen[-1][0] - chosen[0][0] if len(chosen) >= 2 else 0.0
+    values = [round(float(point[1]), 6) for point in chosen[-HISTORY_CHART_POINTS:]]
+    summary = {
+        "kind": kind,
+        "latest": merged[-1][1] if merged else None,
+        "sampleCount": len(chosen),
+        "spanSeconds": span,
+        "values": values,
+        "remainingSeconds": (reset - now_value) if reset > 0 else None,
+    }
+    if kind == "balance":
+        currency = currency if isinstance(currency, str) and currency.strip() else "USD"
+        summary["currency"] = currency.strip().upper()
+    if reset > 0 and reset <= now_value:
+        summary.update({
+            "status": "reset",
+            "slopePerHour": None,
+            "secondsToExhaust": None,
+            "enough": False,
+        })
+        return summary
+    if not _enough_history_samples(chosen):
+        summary.update({
+            "status": "insufficient",
+            "slopePerHour": None,
+            "secondsToExhaust": None,
+            "enough": None,
+        })
+        return summary
+    first_ts, first_value = chosen[0]
+    last_ts, last_value = chosen[-1]
+    slope = (last_value - first_value) / (last_ts - first_ts)
+    slope_per_hour = slope * 3600.0
+    remaining_reset = summary["remainingSeconds"]
+    if kind == "balance":
+        if last_value <= 0:
+            summary.update({
+                "status": "empty",
+                "slopePerHour": slope_per_hour,
+                "secondsToExhaust": 0.0,
+                "enough": False,
+            })
+            return summary
+        if slope < 0:
+            summary.update({
+                "status": "deplete",
+                "slopePerHour": slope_per_hour,
+                "secondsToExhaust": last_value / (-slope),
+                "enough": False,
+            })
+            return summary
+        summary.update({
+            "status": "stable",
+            "slopePerHour": slope_per_hour,
+            "secondsToExhaust": None,
+            "enough": None,
+        })
+        return summary
+    if last_value >= 100.0:
+        summary.update({
+            "status": "exhausted",
+            "slopePerHour": slope_per_hour,
+            "secondsToExhaust": 0.0,
+            "enough": False,
+        })
+        return summary
+    if slope <= 0:
+        summary.update({
+            "status": "flat",
+            "slopePerHour": slope_per_hour,
+            "secondsToExhaust": None,
+            "enough": True if remaining_reset is not None else None,
+        })
+        return summary
+    seconds = (100.0 - last_value) / slope
+    enough = False
+    if remaining_reset is not None:
+        # 刚好在重置时刻到 100% 也算本窗口够用。
+        enough = seconds >= remaining_reset - 1e-6
+    summary.update({
+        "status": "enough" if enough else "deplete",
+        "slopePerHour": slope_per_hour,
+        "secondsToExhaust": seconds,
+        "enough": enough if remaining_reset is not None else None,
+    })
+    return summary
+
+
+def format_duration(seconds):
+    number = _finite_number(seconds)
+    if number is None or number < 60:
+        return "不足 1 分钟"
+    days = int(number // 86400)
+    hours = int((number % 86400) // 3600)
+    minutes = int((number % 3600) // 60)
+    if days > 0:
+        return "%d 天 %d 小时" % (days, hours) if hours else "%d 天" % days
+    if hours > 0:
+        return "%d 小时 %d 分钟" % (hours, minutes) if minutes else "%d 小时" % hours
+    return "%d 分钟" % max(1, minutes)
+
+
+def format_trend_text(summary):
+    if not isinstance(summary, dict):
+        return None
+    status = summary.get("status")
+    kind = summary.get("kind")
+    if status == "insufficient":
+        return "趋势  采样不足，暂不估算（需至少 2 个样本、间隔 5 分钟）"
+    if status == "reset":
+        return "趋势  计费窗口已重置"
+    if kind == "balance":
+        if status == "empty":
+            return "趋势  余额已用尽"
+        if status == "stable":
+            return "趋势  余额未下降"
+        if status == "deplete":
+            return "趋势  预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
+        return None
+    if kind == "percent":
+        if status == "exhausted":
+            return "趋势  额度已用尽"
+        if status == "flat":
+            if summary.get("enough"):
+                return "趋势  用量未增长 · 本窗口够用"
+            return "趋势  用量未增长"
+        if status == "enough":
+            return "趋势  本窗口够用"
+        if status == "deplete":
+            return "趋势  预计剩余 %s" % format_duration(summary.get("secondsToExhaust"))
+    return None
+
+
+def build_trends(cfg, data_by_source, now, history_dir=None):
+    """读取本地历史，给当前展示指标生成趋势摘要；读失败或无历史只跳过该源。"""
+    trends = {}
+    if not isinstance(data_by_source, dict):
+        return trends
+    for source in HISTORY_SOURCES:
+        data = data_by_source.get(source)
+        if not isinstance(data, dict) or data.get("error"):
+            continue
+        try:
+            menu, detail = source_places(cfg, source, default=(source != "agy"))
+            if not detail:
+                continue
+            metrics = collect_history_metrics(source, data, now)
+            if not metrics:
+                continue
+            doc = load_history(source, now=now, history_dir=history_dir)
+            series_map = doc.get("series") if isinstance(doc.get("series"), dict) else {}
+            summaries = {}
+            for key, metric in metrics.items():
+                series = series_map.get(key)
+                if not isinstance(series, dict) or series.get("kind") != metric.get("kind"):
+                    continue
+                if not _same_history_reset(series.get("reset"), metric.get("reset")):
+                    continue
+                points = series.get("points") if isinstance(series.get("points"), list) else []
+                summaries[key] = trend_summary(
+                    metric["kind"], points, metric.get("reset"), now,
+                    currency=metric.get("currency") or series.get("currency"))
+            if summaries:
+                trends[source] = summaries
+        except Exception:
+            continue
+    return trends
+
+
+# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 
@@ -1845,7 +2383,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                   codex, codex_err, codex_stale,
                   claude=None, claude_err=None, claude_stale=False,
                   agy=None, agy_err=None, agy_stale=False,
-                  credentials=None):
+                  credentials=None, trends=None):
     """结构化输出：菜单栏多列、下拉菜单结构，均由原生 App 按本格式渲染。"""
     warn = float(cfg["thresholds"]["warn"])
     danger = float(cfg["thresholds"]["danger"])
@@ -1962,7 +2500,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
 
     def item(title, color=None, mono=False, size=None, href=None, refresh=False,
              tabs=None, tabsRight=None, action=None, service=None,
-             tone=None, style=None):
+             tone=None, style=None, source=None):
         entry = {"kind": "item", "title": title}
         if color:
             entry["color"] = color
@@ -1992,6 +2530,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         if service:
             # 动作的附加参数（DeepSeek / Claude 的 Keychain 服务名可配置）
             entry["service"] = service
+        if source:
+            # 「去设置…」打开配置引导时聚焦的数据源
+            entry["source"] = source
         return entry
 
     def meter_fields(pct):
@@ -2053,6 +2594,28 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     def note(title, tone="secondary"):
         return item(title, tone=tone, style="note", size=12, tabs=[LABEL_TAB])
 
+    def trend_row(source, key, tone="ok"):
+        if not isinstance(trends, dict):
+            return None
+        source_trends = trends.get(source)
+        if not isinstance(source_trends, dict):
+            return None
+        summary = source_trends.get(key)
+        if not isinstance(summary, dict):
+            return None
+        text = format_trend_text(summary)
+        if not text:
+            return None
+        entry = note(text)
+        if summary.get("status") not in ("insufficient", "reset"):
+            values = [
+                float(value) for value in (summary.get("values") or [])
+                if _finite_number(value) is not None
+            ][-HISTORY_CHART_POINTS:]
+            if len(values) >= 2:
+                entry["trend"] = {"values": values, "tone": tone}
+        return entry
+
     def unavailable(name, reason):
         return {
             "kind": "item",
@@ -2063,20 +2626,21 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             ],
         }
 
-    def empty_rows(name, reason, follow=None, action=None, service=None):
+    def empty_rows(name, reason, follow=None, action=None, service=None, source=None):
         """未读到额度时的说明。第一行是「名字 不可用 · 短原因」。
 
-        能配置时，第二行是配置入口。只有安装或登录这类说明、没有可执行动作时，
-        第二行用同样的左缘写说明，但不挂 action。没有后续内容时只留标题行，
-        不另造一个点了没反应的按钮。两行都不缩进，左缘与相邻区块对齐。
+        能配置时，下一行是配置入口。只有安装或登录这类说明、没有可执行动作时，
+        用同样的左缘写说明，但不挂 action。未配置或配置无效时再给一行
+        「去设置…」，打开设置里的配置引导。各行都不缩进，左缘与相邻区块对齐。
         """
         rows = [unavailable(name, reason)]
-        if not follow:
-            return rows
-        if action:
-            rows.append(item(follow, action=action, service=service))
-        else:
-            rows.append(item(follow, tone="secondary"))
+        if follow:
+            if action:
+                rows.append(item(follow, action=action, service=service))
+            else:
+                rows.append(item(follow, tone="secondary"))
+        if source:
+            rows.append(item("去设置…", action="open-settings", source=source))
         return rows
 
     def separator():
@@ -2087,9 +2651,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         primary_pct = codex.get("primaryPct", 0.0)
         secondary_pct = codex.get("secondaryPct", 0.0)
         menu.append(section_title("ChatGPT"))
-        for label, pct, resets_at in (
-                ("5小时额度", primary_pct, codex.get("primaryResetsAt", 0)),
-                ("周额度", secondary_pct, codex.get("secondaryResetsAt", 0))):
+        for key, label, pct, resets_at in (
+                ("primary", "5小时额度", primary_pct, codex.get("primaryResetsAt", 0)),
+                ("secondary", "周额度", secondary_pct, codex.get("secondaryResetsAt", 0))):
             menu.append(metric_row(label, pct))
             if resets_at:
                 # resets_at 为秒级时间戳；countdown 接口按毫秒入参。
@@ -2098,10 +2662,13 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
                                                        with_minutes=False))))
+            row = trend_row("codex", key, level(pct, warn, danger))
+            if row:
+                menu.append(row)
     elif codex_detail and codex_err:
         menu.append(separator())
-        # 没有配置入口，只把标题和短原因对齐到其它空态，不另造按钮。
-        menu.extend(empty_rows("ChatGPT 不可用", codex_err))
+        # 没有配置入口；「去设置…」打开设置里的配置引导。
+        menu.extend(empty_rows("ChatGPT 不可用", codex_err, source="codex"))
 
     menu = detail_blocks["claude"]
     if claude_detail:
@@ -2109,18 +2676,20 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         claude_rows = []
         if isinstance(claude, dict) and not claude.get("error"):
             if claude.get("session"):
-                claude_rows.append(("5小时额度", claude["session"]))
+                claude_rows.append(("session", "5小时额度", claude["session"]))
             if claude.get("week"):
-                claude_rows.append(("周额度", claude["week"]))
+                claude_rows.append(("week", "周额度", claude["week"]))
             for model in claude.get("models") or []:
                 if isinstance(model, dict) and model.get("pct") is not None:
-                    claude_rows.append((model.get("label") or "模型", model))
+                    claude_rows.append((
+                        _claude_model_series_key(model),
+                        model.get("label") or "模型", model))
             if claude.get("extra"):
-                claude_rows.append(("额外用量", claude["extra"]))
+                claude_rows.append(("extra", "额外用量", claude["extra"]))
         if claude_rows:
             menu.append(separator())
             menu.append(section_title("Claude"))
-            for label, window in claude_rows:
+            for key, label, window in claude_rows:
                 pct = _window_pct(window)
                 if pct is None:
                     continue
@@ -2131,6 +2700,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                         "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                                  countdown(resets_at * 1000,
                                                            with_minutes=False))))
+                row = trend_row("claude", key, level(pct, warn, danger))
+                if row:
+                    menu.append(row)
         else:
             shown_err = claude_err or (claude or {}).get("error")
             if shown_err or isinstance(claude, dict):
@@ -2138,7 +2710,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                 menu.extend(empty_rows(
                     "Claude 不可用", shown_err or "读取失败",
                     "配置 Claude 密钥", action="configure-claude-key",
-                    service=claude_service))
+                    service=claude_service, source="claude"))
 
     menu = detail_blocks["agy"]
     if agy_detail and agy and agy.get("buckets"):
@@ -2153,10 +2725,13 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "\t重置时间  %s · %s" % (fmt_clock(resets_at),
                                              countdown(resets_at * 1000,
                                                        with_minutes=False))))
+            row = trend_row("agy", _agy_bucket_series_key(bucket), level(pct, warn, danger))
+            if row:
+                menu.append(row)
     elif agy_detail and agy_err:
         menu.append(separator())
         # 下一步只是安装或登录说明，保持文字，不做成点了没反应的菜单项。
-        menu.extend(empty_rows("Antigravity 不可用", agy_err, AGY_SETUP_HINT))
+        menu.extend(empty_rows("Antigravity 不可用", agy_err, AGY_SETUP_HINT, source="agy"))
 
     menu = detail_blocks["cursor"]
     if cursor_detail and cursor:
@@ -2173,9 +2748,17 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             menu.append(section_title(read_cursor_plan_label()))
         else:
             menu.append(titled_meter(read_cursor_plan_label(), total_pct))
+            total_trend = trend_row(
+                "cursor", "total", level(float(total_pct), warn, danger))
+            if total_trend:
+                menu.append(total_trend)
 
-        for label, pct in (("Cursor Models", models_pct), ("Others Models", other_pct)):
+        for key, label, pct in (("models", "Cursor Models", models_pct),
+                                ("other", "Others Models", other_pct)):
             menu.append(metric_row(label, pct))
+            row = trend_row("cursor", key, level(pct, warn, danger))
+            if row:
+                menu.append(row)
         if cursor.get("cycleEnd"):
             menu.append(note(
                 "\t计费周期  %s → %s" % (fmt_clock(cursor.get("cycleStart", 0) / 1000.0),
@@ -2192,6 +2775,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     "\t重置时间  %s · %s" % (
                         fmt_clock(resets_at),
                         countdown(resets_at * 1000, with_minutes=False))))
+            grok_trend = trend_row("cursor", "grok", level(pct, warn, danger))
+            if grok_trend:
+                menu.append(grok_trend)
         # 有效期和更换放在同一行，整行可点。日期用状态色；
         # 「· 更换 token」不给颜色，悬停时才会反白（同页脚「手动刷新」）。
         expiry = cursor.get("tokenExp")
@@ -2228,7 +2814,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         menu.append(separator())
         menu.extend(empty_rows(
             "Cursor 不可用", cursor_err,
-            "配置 Cursor token", action="configure-cursor-token"))
+            "配置 Cursor token", action="configure-cursor-token", source="cursor"))
 
     menu = detail_blocks["deepseek"]
     if deepseek_detail:
@@ -2242,7 +2828,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             menu.extend(empty_rows(
                 "DeepSeek 不可用", ds_error,
                 "配置 DeepSeek 密钥", action="configure-deepseek-key",
-                service=cfg["deepseek"]["keychainService"]))
+                service=cfg["deepseek"]["keychainService"], source="deepseek"))
         else:
             symbol = currency_symbol(deepseek.get("currency"))
             if ds_unavailable:
@@ -2268,6 +2854,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             menu.append(note("\t赠金余额 %s%s · 充值余额 %s%s" % (
                 symbol, deepseek.get("granted") or "0",
                 symbol, deepseek.get("toppedUp") or "0")))
+            balance_trend = trend_row("deepseek", "balance", amount_tone)
+            if balance_trend:
+                menu.append(balance_trend)
             if ds_unavailable:
                 # 官方 is_available=false：余额已不足以发起请求，按需浮现单一救火项
                 menu.append(note("\t余额不足，已无法发起请求", tone="danger"))
@@ -2386,6 +2975,7 @@ def _menu_signature(entry):
         tuple(entry.get("tabs") or []),
         tuple(entry.get("tabsRight") or []),
         entry.get("action"),
+        entry.get("source"),
         entry.get("href"),
         bool(entry.get("refresh")),
     )
@@ -2569,9 +3159,13 @@ def _expect_menu_detail(expect):
         None, "未找到会话", False, None, "未配置密钥", False, None, "未安装", False)
     missing_blob = _menu_blob(missing)
     for phrase in ("配置 Cursor token", "配置 DeepSeek 密钥", "配置 Claude 密钥",
-                   "手动刷新", "ChatGPT 不可用", " · 未找到会话"):
+                   "手动刷新", "ChatGPT 不可用", " · 未找到会话", "去设置…"):
         expect(phrase in missing_blob, "失败态缺少 %s" % phrase)
     expect("ChatGPT 读取失败" not in missing_blob, "ChatGPT 仍是整句红字")
+    for src in ("codex", "claude", "agy", "cursor", "deepseek"):
+        expect(any(_action_row_ok(entry, "去设置…", "open-settings", source=src)
+                   for entry in missing["menu"]),
+               "未配置/失效的 %s 应给出「去设置…」入口" % src)
     expect(all("progress" not in entry for entry in missing["menu"] if clickable(entry)),
            "失败态的配置和刷新仍不应挂进度")
     failed = next(entry for entry in missing["menu"]
@@ -2602,11 +3196,13 @@ def _empty_title_ok(entry, name, reason):
     )
 
 
-def _action_row_ok(entry, title, action, service=None):
-    """配置入口：与标题左缘对齐，颜色留给系统，悬停才能反白。"""
+def _action_row_ok(entry, title, action, service=None, source=None):
+    """配置入口 / 去设置：与标题左缘对齐，颜色留给系统，悬停才能反白。"""
     if entry.get("kind") != "item" or entry.get("title") != title:
         return False
     if entry.get("action") != action or entry.get("service") != service:
+        return False
+    if entry.get("source") != source:
         return False
     if entry.get("tone") or entry.get("color") or entry.get("style") or entry.get("size"):
         return False
@@ -2678,6 +3274,7 @@ def _expect_empty_states(expect):
             tuple(entry.get("tabs") or []),
             tuple(entry.get("tabsRight") or []),
             entry.get("action"),
+            entry.get("source"),
             entry.get("href"),
             entry.get("service"),
             bool(entry.get("refresh")),
@@ -2755,23 +3352,27 @@ def _expect_empty_states(expect):
         cfg, None, "未配置 Cursor token", False, deepseek, None, False,
         codex, None, False, claude, None, False, agy, None, False)
     cursor_rows = section(cursor_fail, 3)
-    expect(len(cursor_rows) == 2, "Cursor 未配置应是标题加配置入口")
+    expect(len(cursor_rows) == 3, "Cursor 未配置应是标题加配置入口和去设置")
     expect(_empty_title_ok(cursor_rows[0], "Cursor 不可用", "未配置 token"),
            "Cursor 未配置的标题不对：%r" % (cursor_rows[0],))
     expect(_action_row_ok(cursor_rows[1], "配置 Cursor token", "configure-cursor-token"),
            "Cursor 配置入口不对：%r" % (cursor_rows[1],))
+    expect(_action_row_ok(cursor_rows[2], "去设置…", "open-settings", source="cursor"),
+           "Cursor 去设置入口不对：%r" % (cursor_rows[2],))
 
     claude_fail = build_payload(
         cfg, cursor, None, False, deepseek, None, False,
         codex, None, False, None, "未配置密钥", False, agy, None, False)
     claude_rows = section(claude_fail, 1)
-    expect(len(claude_rows) == 2, "Claude 未配置应是标题加配置入口")
+    expect(len(claude_rows) == 3, "Claude 未配置应是标题加配置入口和去设置")
     expect(_empty_title_ok(claude_rows[0], "Claude 不可用", "未配置密钥"),
            "Claude 未配置的标题不对：%r" % (claude_rows[0],))
     expect(_action_row_ok(
         claude_rows[1], "配置 Claude 密钥", "configure-claude-key",
         service=CLAUDE_KEYCHAIN_SERVICE),
            "Claude 配置入口不对：%r" % (claude_rows[1],))
+    expect(_action_row_ok(claude_rows[2], "去设置…", "open-settings", source="claude"),
+           "Claude 去设置入口不对：%r" % (claude_rows[2],))
 
     deepseek_err = build_payload(
         cfg, cursor, None, False, None, "未配置密钥", False,
@@ -2781,7 +3382,7 @@ def _expect_empty_states(expect):
         codex, None, False, claude, None, False, agy, None, False)
     err_rows = section(deepseek_err, 4)
     dict_rows = section(deepseek_dict, 4)
-    expect(len(err_rows) == 2 and [frozen(entry) for entry in err_rows]
+    expect(len(err_rows) == 3 and [frozen(entry) for entry in err_rows]
            == [frozen(entry) for entry in dict_rows],
            "DeepSeek 抛错和结果里的 error 应是同一套空态")
     expect(_empty_title_ok(err_rows[0], "DeepSeek 不可用", "未配置密钥"),
@@ -2790,6 +3391,8 @@ def _expect_empty_states(expect):
         err_rows[1], "配置 DeepSeek 密钥", "configure-deepseek-key",
         service=cfg["deepseek"]["keychainService"]),
            "DeepSeek 配置入口不对：%r" % (err_rows[1],))
+    expect(_action_row_ok(err_rows[2], "去设置…", "open-settings", source="deepseek"),
+           "DeepSeek 去设置入口不对：%r" % (err_rows[2],))
 
     ds_low_payload = build_payload(
         cfg, cursor, None, False,
@@ -2853,14 +3456,15 @@ def _expect_empty_states(expect):
             cfg, cursor, None, False, deepseek, None, False,
             codex, None, False, claude, None, False, None, agy_err, False)
         agy_rows = section(agy_fail, 2)
-        expect(len(agy_rows) == 2, "Antigravity %s 应是标题加说明" % agy_err)
+        expect(len(agy_rows) == 3, "Antigravity %s 应是标题、说明和去设置" % agy_err)
         expect(_empty_title_ok(agy_rows[0], "Antigravity 不可用", agy_err),
                "Antigravity %s 的标题不对：%r" % (agy_err, agy_rows[0]))
         expect(_explanation_row_ok(agy_rows[1], AGY_SETUP_HINT),
                "Antigravity 说明不应变成可点项：%r" % (agy_rows[1],))
-        expect(not any(entry.get("action") or entry.get("href") or entry.get("refresh")
-                       for entry in agy_rows),
-               "Antigravity 空态没有可执行动作")
+        expect(_action_row_ok(agy_rows[2], "去设置…", "open-settings", source="agy"),
+               "Antigravity 去设置入口不对：%r" % (agy_rows[2],))
+        expect(not any(entry.get("href") or entry.get("refresh") for entry in agy_rows),
+               "Antigravity 空态不应挂链接或刷新")
 
     samples = (
         ("未找到会话", "未找到会话"),
@@ -2875,12 +3479,14 @@ def _expect_empty_states(expect):
             cfg, cursor, None, False, deepseek, None, False,
             None, raw, False, claude, None, False, agy, None, False)
         codex_rows = section(codex_fail, 0)
-        expect(len(codex_rows) == 1, "ChatGPT 读取失败只有标题行，没有假按钮：%r" % (codex_rows,))
+        expect(len(codex_rows) == 2, "ChatGPT 读取失败应是标题和去设置：%r" % (codex_rows,))
         expect(_empty_title_ok(codex_rows[0], "ChatGPT 不可用", shown),
                "ChatGPT 读取失败的标题不对：%s -> %r" % (raw, codex_rows[0]))
-        expect(not any(entry.get("action") or entry.get("href")
-                       for entry in codex_rows),
-               "ChatGPT 没有配置入口")
+        expect(_action_row_ok(codex_rows[1], "去设置…", "open-settings", source="codex"),
+               "ChatGPT 去设置入口不对：%r" % (codex_rows[1],))
+        expect(not any(entry.get("action") in ("configure-cursor-token", "configure-deepseek-key", "configure-claude-key")
+                       or entry.get("href") for entry in codex_rows),
+               "ChatGPT 不应有直接配置入口或外链")
 
     normal_title = _menu_sections(baseline["menu"])[0][0]
     expect(normal_title.get("kind") == "item" and not normal_title.get("tabs"),
@@ -3499,6 +4105,510 @@ def _expect_guardrails(expect):
         shutil.rmtree(tmp)
 
 
+def _expect_trend_history(expect):
+    import shutil
+    import tempfile
+
+    tmp = tempfile.mkdtemp()
+    try:
+        hist = os.path.join(tmp, "history")
+        now = 1800000000.0
+
+        def read_doc(source, directory=hist):
+            with open(history_path(source, directory), encoding="utf-8") as handle:
+                return json.load(handle)
+
+        codex_data = {
+            "primaryPct": 20.0, "primaryResetsAt": now + 3600,
+            "secondaryPct": 5.0, "secondaryResetsAt": now + 86400,
+        }
+        results = record_histories(
+            DEFAULT_CONFIG, {"codex": codex_data}, now, history_dir=hist)
+        expect(results.get("codex") is True, "成功取数应写入历史")
+        doc = read_doc("codex")
+        expect(doc["version"] == HISTORY_VERSION and doc["source"] == "codex",
+               "历史文件头不对")
+        expect(set(doc["series"]) == {"primary", "secondary"},
+               "Codex 两个窗口应分别记录：%r" % (doc.get("series"),))
+        expect(doc["series"]["primary"]["points"] == [[now, 20.0]],
+               "首个样本应保存百分比：%r" % (doc["series"]["primary"],))
+        expect(not os.path.exists(history_path("deepseek", hist)),
+               "未取数的源不应生成历史文件")
+
+        deepseek_data = {"total": "12.50", "currency": "CNY",
+                         "available": True, "error": None}
+        results = record_histories(
+            DEFAULT_CONFIG,
+            {"codex": codex_data, "deepseek": deepseek_data},
+            now + 300, history_dir=hist)
+        expect(results.get("codex") is True and results.get("deepseek") is True,
+               "多源应各自写入成功：%r" % (results,))
+        doc = read_doc("codex")
+        expect(len(doc["series"]["primary"]["points"]) == 2
+               and doc["series"]["primary"]["points"][-1] == [now + 300, 20.0],
+               "同窗口新样本应追加：%r" % (doc["series"]["primary"],))
+        ds = read_doc("deepseek")
+        balance = ds["series"]["balance"]
+        expect(balance["kind"] == "balance" and balance["currency"] == "CNY"
+               and balance["points"] == [[now + 300, 12.5]],
+               "余额历史应独立保存数值与币种：%r" % (balance,))
+
+        append_history_samples(
+            "deepseek", {"balance": {"kind": "balance", "value": 11.75,
+                                     "currency": "CNY", "reset": 0}},
+            now + 300, history_dir=hist)
+        ds = read_doc("deepseek")
+        expect(ds["series"]["balance"]["points"] == [[now + 300, 11.75]],
+               "同时间戳样本应替换而不是重复：%r" % (ds["series"]["balance"],))
+
+        codex_new = {
+            "primaryPct": 3.0, "primaryResetsAt": now + 3600 + 5 * 3600,
+            "secondaryPct": 6.0, "secondaryResetsAt": now + 86400,
+        }
+        record_histories(DEFAULT_CONFIG, {"codex": codex_new}, now + 600, history_dir=hist)
+        doc = read_doc("codex")
+        expect(doc["series"]["primary"]["reset"] == now + 3600 + 5 * 3600,
+               "新窗口 reset 应更新")
+        expect(doc["series"]["primary"]["points"] == [[now + 600, 3.0]],
+               "新计费窗口应丢弃旧点：%r" % (doc["series"]["primary"],))
+        expect(len(doc["series"]["secondary"]["points"]) == 3,
+               "同窗口另一系列应继续追加：%r" % (doc["series"]["secondary"],))
+
+        codex_jitter = dict(codex_new)
+        codex_jitter["secondaryResetsAt"] = now + 86400 + 45
+        codex_jitter["secondaryPct"] = 8.0
+        record_histories(DEFAULT_CONFIG, {"codex": codex_jitter}, now + 900, history_dir=hist)
+        doc = read_doc("codex")
+        expect(len(doc["series"]["secondary"]["points"]) == 4,
+               "重置时间小幅抖动不应切开同一窗口：%r" % (doc["series"]["secondary"],))
+
+        old_doc = {
+            "version": 1, "source": "claude",
+            "series": {"session": {
+                "kind": "percent", "reset": now + 3600,
+                "points": [
+                    [now - HISTORY_RETENTION_SECONDS - 60, 10.0],
+                    [now - HISTORY_RETENTION_SECONDS + 10, 11.0],
+                    [now - 300, 12.0], [now, 13.0],
+                ],
+            }},
+        }
+        cleaned = cleanup_history_document(old_doc, now=now, source="claude")
+        pts = cleaned["series"]["session"]["points"]
+        expect(pts == [[now - HISTORY_RETENTION_SECONDS + 10, 11.0],
+                       [now - 300, 12.0], [now, 13.0]],
+               "超过 7 天的点应被清理：%r" % (pts,))
+        save_history_document("claude", old_doc, history_dir=hist)
+        loaded = load_history("claude", now=now, history_dir=hist)
+        expect([p[0] for p in loaded["series"]["session"]["points"]]
+               == [now - HISTORY_RETENTION_SECONDS + 10, now - 300, now],
+               "读取展示时也应过滤过期点：%r" % (loaded["series"]["session"]["points"],))
+
+        many = {"version": 1, "source": "cursor", "series": {"models": {
+            "kind": "percent", "reset": now + 3600,
+            "points": [[now - 3000 + i, float(i % 100)] for i in range(300)],
+        }}}
+        cleaned = cleanup_history_document(many, now=now, source="cursor")
+        pts = cleaned["series"]["models"]["points"]
+        expect(len(pts) == HISTORY_MAX_POINTS_PER_SERIES,
+               "每系列应限制在 %d 点：%d" % (HISTORY_MAX_POINTS_PER_SERIES, len(pts)))
+        expect(pts[0][0] == now - 3000 + 60 and pts[-1][0] == now - 3000 + 299,
+               "容量清理应保留最近的点：%r .. %r" % (pts[0], pts[-1]))
+        cap_doc = {"version": 1, "source": "agy", "series": {}}
+        for i in range(40):
+            cap_doc["series"]["bucket:%d" % i] = {
+                "kind": "percent", "reset": now + 3600,
+                "points": [[now - 100 + i, float(i)]],
+            }
+        cleaned = cleanup_history_document(cap_doc, now=now, source="agy")
+        expect(len(cleaned["series"]) == HISTORY_MAX_SERIES_PER_SOURCE,
+               "每源系列数应限制在 %d 个：%d" % (
+                   HISTORY_MAX_SERIES_PER_SOURCE, len(cleaned["series"])))
+        expect("bucket:0" not in cleaned["series"] and "bucket:39" in cleaned["series"],
+               "系列超限时应丢掉最旧的系列")
+
+        with open(history_path("claude", hist), "w", encoding="utf-8") as handle:
+            handle.write("{bad json")
+        expect(load_history("claude", now=now, history_dir=hist)["series"] == {},
+               "损坏历史应回退为空而不是崩溃")
+        record_histories(
+            DEFAULT_CONFIG, {"claude": {
+                "session": {"pct": 22.0, "resetsAt": now + 3600},
+                "week": None, "models": [], "extra": None}},
+            now + 60, history_dir=hist)
+        doc = read_doc("claude")
+        expect(doc["series"]["session"]["points"] == [[now + 60, 22.0]],
+               "损坏文件后应能从新样本恢复写入：%r" % (doc,))
+
+        off_cfg = deep_merge(DEFAULT_CONFIG, {"claude": {"menu": False, "detail": False}})
+        results = record_histories(
+            off_cfg,
+            {"claude": {"session": {"pct": 50.0, "resetsAt": now + 3600},
+                        "week": None, "models": [], "extra": None},
+             "cursor": {"modelsPct": 1.0, "otherPct": 2.0, "totalPct": 3.0,
+                        "cycleEnd": (now + 3600) * 1000, "grok": None}},
+            now + 1000, history_dir=hist)
+        expect("claude" not in results, "关闭的源不应写入历史：%r" % (results,))
+        expect(results.get("cursor") is True, "其它开启的源应照常写入")
+        cursor_doc = read_doc("cursor")
+        expect(cursor_doc["series"]["models"]["points"][-1] == [now + 1000, 1.0]
+               and cursor_doc["series"]["models"]["reset"] == now + 3600,
+               "Cursor cycleEnd 毫秒应换成秒并记录：%r" % (cursor_doc,))
+        detail_cfg = deep_merge(DEFAULT_CONFIG, {"claude": {"menu": False, "detail": True}})
+        results = record_histories(
+            detail_cfg,
+            {"claude": {"session": {"pct": 55.0, "resetsAt": now + 3600},
+                        "week": None, "models": [], "extra": None}},
+            now + 1200, history_dir=hist)
+        expect(results.get("claude") is True,
+               "只开详情（仍取数）的源应记录历史：%r" % (results,))
+
+        expect(collect_history_metrics(
+            "codex", {"primaryPct": 1, "primaryResetsAt": now - 1}, now) == {},
+               "已过重置时间的窗口不应记录为当前窗口")
+        expect(collect_history_metrics(
+            "deepseek", {"total": "0.00", "currency": "USD"}, now)["balance"]
+               == {"kind": "balance", "value": 0.0, "reset": 0, "currency": "USD"},
+               "0 余额应保留并带币种")
+        expect(collect_history_metrics("deepseek", {"total": "", "error": None}, now) == {},
+               "无余额数值时不记录")
+        expect(collect_history_metrics(
+            "deepseek", {"total": "1", "error": "未配置密钥"}, now) == {},
+               "带 error 的结果不记录")
+
+        bad_dir = os.path.join(tmp, "bad-history")
+        os.makedirs(os.path.join(bad_dir, "claude.json"))
+        results = record_histories(
+            DEFAULT_CONFIG,
+            {"claude": {"session": {"pct": 10.0, "resetsAt": now + 3600},
+                        "week": None, "models": [], "extra": None},
+             "deepseek": {"total": "9.00", "currency": "CNY", "error": None}},
+            now + 1300, history_dir=bad_dir)
+        expect(results.get("claude") is False and results.get("deepseek") is True,
+               "单源历史写入失败应独立返回 False：%r" % (results,))
+        expect(read_doc("deepseek", bad_dir)["series"]["balance"]["points"]
+               == [[now + 1300, 9.0]], "失败源不应拖垮其它源的写入")
+        blocked_parent = os.path.join(tmp, "file-not-dir")
+        with open(blocked_parent, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        results = record_histories(
+            DEFAULT_CONFIG,
+            {"deepseek": {"total": "9.00", "currency": "CNY", "error": None}},
+            now + 1400, history_dir=os.path.join(blocked_parent, "history"))
+        expect(results.get("deepseek") is False,
+               "历史目录不可写时应返回 False 而不抛错：%r" % (results,))
+    finally:
+        shutil.rmtree(tmp)
+
+
+def _expect_trend_calc(expect):
+    now = 1800000000.0
+
+    def near(value, target, tol=1e-3):
+        return value is not None and abs(float(value) - float(target)) <= tol
+
+    for points, reset in (
+            ([], now + 3600),
+            ([[now - 600, 40.0]], now + 3600),
+            ([[now - 120, 40.0], [now, 50.0]], now + 3600)):
+        summary = trend_summary("percent", points, reset, now)
+        expect(summary["status"] == "insufficient",
+               "样本不足应返回 insufficient：%r" % (summary,))
+        expect(summary["secondsToExhaust"] is None and summary["slopePerHour"] is None,
+               "样本不足不应给出估算数字：%r" % (summary,))
+        text = format_trend_text(summary)
+        expect(text and "采样不足" in text and "预计剩余" not in text
+               and "本窗口够用" not in text, "采样不足文案应明确且不误导：%r" % (text,))
+
+    summary = trend_summary(
+        "percent", [[now - 1800, 40.0], [now, 70.0]], now + 3600, now)
+    expect(summary["status"] == "deplete" and near(summary["slopePerHour"], 60.0)
+           and near(summary["secondsToExhaust"], 1800.0)
+           and summary["enough"] is False,
+           "速度与预计耗尽时间算错：%r" % (summary,))
+    text = format_trend_text(summary)
+    expect(text and text == "趋势  预计剩余 30 分钟",
+           "耗尽预计文案不对：%r" % (text,))
+
+    enough = trend_summary(
+        "percent", [[now - 1800, 20.0], [now, 20.1]], now + 3 * 86400, now)
+    expect(enough["status"] == "enough" and enough["enough"] is True
+           and "本窗口够用" in (format_trend_text(enough) or ""),
+           "慢速用量应显示本窗口够用：%r" % (enough,))
+
+    boundary_points = [[now - 1800, 20.0], [now, 40.0]]
+    just = trend_summary("percent", boundary_points, now + 5400, now)
+    expect(just["status"] == "enough" and near(just["secondsToExhaust"], 5400.0)
+           and just["enough"] is True,
+           "刚好在重置时刻到 100%% 应算本窗口够用：%r" % (just,))
+    late_reset = trend_summary("percent", boundary_points, now + 5401, now)
+    expect(late_reset["status"] == "deplete" and late_reset["enough"] is False,
+           "耗尽早于重置时刻才算本窗口不够用：%r" % (late_reset,))
+
+    exhausted = trend_summary(
+        "percent", [[now - 1800, 80.0], [now, 100.0]], now + 3600, now)
+    expect(exhausted["status"] == "exhausted"
+           and "已用尽" in (format_trend_text(exhausted) or ""),
+           "100%% 应是已用尽：%r" % (exhausted,))
+
+    flat = trend_summary("percent", [[now - 600, 20.0], [now, 20.0]], now + 3600, now)
+    expect(flat["status"] == "flat" and flat["enough"] is True
+           and "用量未增长" in (format_trend_text(flat) or "")
+           and "本窗口够用" in (format_trend_text(flat) or ""),
+           "零增速且窗口未结束应显示未增长/够用：%r" % (flat,))
+    flat_no_reset = trend_summary(
+        "percent", [[now - 600, 20.0], [now, 20.0]], 0, now)
+    expect(flat_no_reset["status"] == "flat"
+           and "本窗口够用" not in (format_trend_text(flat_no_reset) or ""),
+           "没有重置时间时不写本窗口够用：%r" % (flat_no_reset,))
+
+    reset_passed = trend_summary(
+        "percent", [[now - 1800, 40.0], [now, 70.0]], now - 10, now)
+    expect(reset_passed["status"] == "reset"
+           and "计费窗口已重置" in (format_trend_text(reset_passed) or ""),
+           "已过重置时间应提示窗口已重置：%r" % (reset_passed,))
+
+    recent = trend_summary(
+        "percent",
+        [[now - 7200, 10.0], [now - 4000, 10.0], [now - 900, 40.0], [now, 50.0]],
+        now + 3600, now)
+    expect(recent["sampleCount"] == 2 and near(recent["slopePerHour"], 40.0)
+           and recent["values"] == [40.0, 50.0],
+           "近 1 小时有足够样本时应优先用近 1 小时：%r" % (recent,))
+    fallback = trend_summary(
+        "percent",
+        [[now - 7200, 10.0], [now - 5000, 20.0], [now - 100, 30.0]],
+        0, now)
+    expect(fallback["sampleCount"] == 3 and fallback["status"] != "insufficient",
+           "近 1 小时不足时应退回本窗口样本：%r" % (fallback,))
+
+    noisy = trend_summary(
+        "percent",
+        [[now, 50.0], [now - 1800, 40.0], [now - 900, float("nan")]],
+        now + 3600, now)
+    expect(noisy["sampleCount"] == 2 and near(noisy["slopePerHour"], 20.0)
+           and noisy["status"] == "enough",
+           "乱序与非法点应被清洗后计算：%r" % (noisy,))
+
+    short_balance = trend_summary(
+        "balance", [[now - 100, 10.0], [now, 9.0]], 0, now, currency="CNY")
+    expect(short_balance["status"] == "insufficient"
+           and "采样不足" in (format_trend_text(short_balance) or ""),
+           "余额采样不足应明确提示：%r" % (short_balance,))
+    stable = trend_summary(
+        "balance", [[now - 600, 10.0], [now, 10.0]], 0, now, currency="CNY")
+    expect(stable["status"] == "stable"
+           and format_trend_text(stable) == "趋势  余额未下降",
+           "余额不变应显示未下降：%r" % (stable,))
+    rising = trend_summary(
+        "balance", [[now - 3600, 10.0], [now, 11.0]], 0, now, currency="CNY")
+    expect(rising["status"] == "stable" and near(rising["slopePerHour"], 1.0)
+           and format_trend_text(rising) == "趋势  余额未下降",
+           "余额上升不应算耗尽：%r" % (rising,))
+    falling = trend_summary(
+        "balance", [[now - 1800, 10.0], [now, 8.0]], 0, now, currency="CNY")
+    expect(falling["status"] == "deplete" and near(falling["slopePerHour"], -4.0)
+           and near(falling["secondsToExhaust"], 7200.0),
+           "余额消耗速度与耗尽时间算错：%r" % (falling,))
+    expect(format_trend_text(falling) == "趋势  预计剩余 2 小时",
+           "余额耗尽文案不对：%r" % (format_trend_text(falling),))
+    falling_usd = trend_summary(
+        "balance", [[now - 1800, 10.0], [now, 8.0]], 0, now, currency="USD")
+    expect(falling_usd.get("currency") == "USD"
+           and format_trend_text(falling_usd) == "趋势  预计剩余 2 小时",
+           "余额币种应保留在摘要中：%r" % (falling_usd,))
+    empty = trend_summary(
+        "balance", [[now - 600, 0.5], [now, 0.0]], 0, now, currency="CNY")
+    expect(empty["status"] == "empty"
+           and "余额已用尽" in (format_trend_text(empty) or ""),
+           "0 余额应显示已用尽：%r" % (empty,))
+
+    expect(format_duration(30) == "不足 1 分钟"
+           and format_duration(60) == "1 分钟"
+           and format_duration(3600) == "1 小时"
+           and format_duration(3900) == "1 小时 5 分钟"
+           and format_duration(86400) == "1 天"
+           and format_duration(90000) == "1 天 1 小时",
+           "时长格式化边界不对")
+
+
+def _expect_trend_display(expect):
+    import shutil
+    import tempfile
+
+    now = time.time()
+    near_reset = now + 3600
+    far_reset = now + 3 * 86400
+    cycle_reset = now + 86400
+    cfg = deep_merge(DEFAULT_CONFIG, {"agy": {"menu": True, "detail": True, "enabled": True}})
+    codex = {
+        "primaryPct": 30, "secondaryPct": 10.1,
+        "primaryResetsAt": far_reset, "secondaryResetsAt": far_reset, "ts": now,
+    }
+    claude = {
+        "session": {"pct": 60, "resetsAt": far_reset},
+        "week": {"pct": 40.2, "resetsAt": far_reset},
+        "models": [{"label": "Fable", "pct": 30, "resetsAt": far_reset,
+                    "key": "claude.model.fable.abc"}],
+        "extra": {"pct": 20, "resetsAt": 0},
+        "error": None, "ts": now,
+    }
+    cursor = {
+        "modelsPct": 10, "otherPct": 81, "totalPct": 55,
+        "cycleStart": now * 1000, "cycleEnd": cycle_reset * 1000,
+        "tokenExp": now + 30 * 86400,
+        "grok": {"pct": 91, "resetsAt": cycle_reset}, "ts": now,
+    }
+    deepseek = {
+        "total": "8.00", "currency": "CNY", "available": True,
+        "granted": "1", "toppedUp": "7", "error": None, "ts": now,
+    }
+    agy = {"ts": now, "buckets": [
+        {"id": "gemini-5h", "label": "Gemini 5h", "usedPct": 0, "resetsAt": far_reset},
+        {"id": "gemini-weekly", "label": "Gemini 7d", "usedPct": 25, "resetsAt": far_reset},
+    ]}
+
+    def pct(first, last, reset, duration=1800):
+        return trend_summary(
+            "percent", [[now - duration, first], [now, last]], reset, now)
+
+    trends = {
+        "codex": {
+            "primary": pct(20.0, 30.0, far_reset),
+            "secondary": pct(10.0, 10.1, far_reset),
+        },
+        "claude": {
+            "session": trend_summary("percent", [[now, 60.0]], far_reset, now),
+            "week": pct(40.0, 40.2, far_reset),
+            "model:claude.model.fable.abc": pct(10.0, 30.0, far_reset),
+            "extra": pct(10.0, 20.0, 0),
+        },
+        "cursor": {
+            "total": pct(30.0, 30.5, cycle_reset),
+            "models": pct(5.0, 10.0, cycle_reset),
+            "other": pct(40.0, 40.5, cycle_reset),
+            "grok": pct(60.0, 61.0, cycle_reset),
+        },
+        "deepseek": {
+            "balance": trend_summary(
+                "balance", [[now - 1800, 10.0], [now, 8.0]], 0, now, currency="CNY"),
+        },
+        "agy": {
+            "bucket:gemini-5h": trend_summary("percent", [[now, 0.0]], near_reset, now),
+            "bucket:gemini-weekly": pct(10.0, 10.1, far_reset),
+        },
+    }
+    baseline = build_payload(
+        cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False)
+    shown = build_payload(
+        cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+        trends=trends)
+    trend_rows = [
+        entry for entry in shown["menu"]
+        if entry.get("style") == "note" and "趋势" in _menu_text(entry)
+    ]
+    expect(trend_rows, "详情里应出现趋势行")
+    expect(all(entry.get("tone") == "secondary" and entry.get("size") == 12
+               and not (entry.get("action") or entry.get("href") or entry.get("refresh"))
+               and "progress" not in entry for entry in trend_rows),
+           "趋势行应是不可点的次要说明，不挂进度：%r" % (trend_rows[:2],))
+    blob = "\n".join(_menu_text(entry) for entry in trend_rows)
+    expect("采样不足" in blob and "本窗口够用" in blob,
+           "详情应包含采样不足与够用提示：%s" % blob)
+    expect("预计剩余 3 小时 30 分钟" in blob,
+           "预计耗尽时间应展示：%s" % blob)
+    expect("趋势  预计剩余 2 小时" in blob,
+           "余额消耗趋势应展示：%s" % blob)
+    expect("预计剩余 1 小时 45 分钟" in blob,
+           "Claude 模型周额度趋势应展示：%s" % blob)
+    insufficient_rows = [entry for entry in trend_rows if "采样不足" in _menu_text(entry)]
+    expect(insufficient_rows and all(
+        "trend" not in entry and "预计剩余" not in _menu_text(entry)
+        and "本窗口够用" not in _menu_text(entry)
+        for entry in insufficient_rows),
+           "采样不足不应附带曲线或误导性数字：%r" % (insufficient_rows,))
+    chart_rows = [entry for entry in trend_rows if isinstance(entry.get("trend"), dict)]
+    expect(len(chart_rows) >= 9, "足够样本的趋势行应带曲线数据：%d" % len(chart_rows))
+    expect(all(2 <= len(entry["trend"].get("values") or []) <= HISTORY_CHART_POINTS
+               and entry["trend"].get("tone") in ("ok", "warn", "danger")
+               for entry in chart_rows),
+           "曲线数据或颜色不对：%r" % ([e.get("trend") for e in chart_rows[:2]],))
+    expect(shown["alerts"] == baseline["alerts"] and shown["columns"] == baseline["columns"],
+           "趋势不应改变菜单栏和通知")
+
+    hidden_cfg = deep_merge(cfg, {
+        key: {"menu": True, "detail": False}
+        for key in ("codex", "claude", "cursor", "deepseek", "agy")
+    })
+    hidden = build_payload(
+        hidden_cfg, cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+        trends=trends)
+    expect(not any("趋势" in _menu_text(entry) for entry in hidden["menu"]),
+           "详情关闭后不应出现趋势行")
+
+    no_bars = build_payload(
+        deep_merge(cfg, {"display": {"showBars": False}}),
+        cursor, None, False, deepseek, None, False,
+        codex, None, False, claude, None, False, agy, None, False,
+        trends=trends)
+    no_bars_charts = [entry.get("trend") for entry in no_bars["menu"]
+                      if isinstance(entry.get("trend"), dict)]
+    expect(no_bars_charts == [entry.get("trend") for entry in chart_rows],
+           "关闭进度条不应影响趋势曲线")
+
+    tmp = tempfile.mkdtemp()
+    try:
+        hist = os.path.join(tmp, "history")
+        t0 = now - 1800
+        data1 = {
+            "primaryPct": 20.0, "primaryResetsAt": far_reset,
+            "secondaryPct": 10.0, "secondaryResetsAt": far_reset, "ts": t0,
+        }
+        data2 = {
+            "primaryPct": 30.0, "primaryResetsAt": far_reset,
+            "secondaryPct": 10.1, "secondaryResetsAt": far_reset, "ts": now,
+        }
+        ds1 = {"total": "10.00", "currency": "CNY", "error": None, "ts": t0}
+        ds2 = {"total": "8.00", "currency": "CNY", "error": None, "ts": now}
+        record_histories(cfg, {"codex": data1, "deepseek": ds1}, t0, history_dir=hist)
+        record_histories(cfg, {"codex": data2, "deepseek": ds2}, now, history_dir=hist)
+        built = build_trends(
+            cfg, {"codex": data2, "deepseek": ds2}, now, history_dir=hist)
+        expect(built.get("codex", {}).get("primary", {}).get("status") == "deplete"
+               and built.get("codex", {}).get("secondary", {}).get("status") == "enough",
+               "build_trends 应从历史算出各窗口趋势：%r" % (built.get("codex"),))
+        expect(built.get("deepseek", {}).get("balance", {}).get("status") == "deplete",
+               "build_trends 应算出余额趋势：%r" % (built.get("deepseek"),))
+        expect("claude" not in built, "没有数据的源不应生成趋势")
+        with_trends = build_payload(
+            cfg, cursor, None, False, deepseek, None, False,
+            codex, None, False, claude, None, False, agy, None, False,
+            trends=built)
+        expect(any("趋势" in _menu_text(entry) for entry in with_trends["menu"]),
+               "build_trends 的结果应进入详情")
+
+        blocked = os.path.join(tmp, "blocked-file")
+        with open(blocked, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        broken = build_trends(
+            cfg, {"codex": data2, "deepseek": ds2}, now,
+            history_dir=os.path.join(blocked, "history"))
+        expect(broken == {}, "历史目录读失败应返回空趋势而不抛错：%r" % (broken,))
+        no_trend = build_payload(
+            cfg, cursor, None, False, deepseek, None, False,
+            codex, None, False, claude, None, False, agy, None, False,
+            trends=broken)
+        expect([_menu_signature(entry) for entry in no_trend["menu"]]
+               == [_menu_signature(entry) for entry in baseline["menu"]]
+               and no_trend["alerts"] == baseline["alerts"],
+               "历史读失败不应改变取数显示与通知")
+    finally:
+        shutil.rmtree(tmp)
+
+
 def self_test():
     """不联网、不读 Keychain。覆盖未配置、关闭数据源，以及单源失败不影响其它列。"""
     global HOME
@@ -3991,6 +5101,9 @@ def self_test():
     _expect_source_order(expect)
     _expect_empty_states(expect)
     _expect_menu_detail(expect)
+    _expect_trend_history(expect)
+    _expect_trend_calc(expect)
+    _expect_trend_display(expect)
 
     if failures:
         sys.stderr.write("\n".join(failures) + "\n")
@@ -4092,6 +5205,9 @@ def main():
     }
     cursor_on = active("cursor")
     cursor_fresh = is_fresh("cursor") if cursor_on else False
+    cursor_cache_hit = bool(
+        cursor_on and not skip_network and not manual_network
+        and cursor_fresh and cached_entry("cursor") is not None)
     cursor, cursor_err, cursor_stale, drop_cursor = resolve_guarded(
         "cursor", cursor_on, fetch_cursor, cached_entry("cursor"),
         cursor_fresh,
@@ -4100,6 +5216,9 @@ def main():
         last_error=last_errors.get("cursor"), now=now)
     deepseek_on = active("deepseek")
     deepseek_fresh = is_fresh("deepseek") if deepseek_on else False
+    deepseek_cache_hit = bool(
+        deepseek_on and not skip_network and not manual_network
+        and deepseek_fresh and cached_entry("deepseek") is not None)
     deepseek, deepseek_err, deepseek_stale, drop_deepseek = resolve_guarded(
         "deepseek", deepseek_on,
         lambda: fetch_deepseek(cfg["deepseek"]["keychainService"]),
@@ -4110,6 +5229,9 @@ def main():
         last_error=last_errors.get("deepseek"), now=now)
     claude_on = active("claude")
     claude_fresh = is_fresh("claude") if claude_on else False
+    claude_cache_hit = bool(
+        claude_on and not skip_network and not manual_network
+        and claude_fresh and cached_entry("claude") is not None)
     claude, claude_err, claude_stale, drop_claude = resolve_guarded(
         "claude", claude_on,
         lambda: fetch_claude(claude_service_name(cfg)),
@@ -4119,14 +5241,20 @@ def main():
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("claude"), now=now)
     # ChatGPT 读本地文件，手动刷新每次都要重扫，不受 TTL 与防连点限制。
+    codex_on = active("codex")
+    codex_fresh = is_fresh("codex", local=True) if codex_on else False
+    codex_cached = cached_entry("codex")
+    codex_cache_hit = bool(
+        codex_on and not manual and codex_fresh
+        and codex_cached is not None and not codex_cached.get("error"))
     codex, codex_err, codex_stale, drop_codex = resolve(
-        active("codex"), fetch_codex, cached_entry("codex"),
-        is_fresh("codex", local=True) and not manual)
+        codex_on, fetch_codex, codex_cached, codex_fresh and not manual)
     # 每次都要拉起整个 agy，失败也按 fetch 档等满再试，不能每分钟重跑。
     # 手动刷新绕过冷却，但同样受 10 秒防连点约束。
     agy_on = active("agy", default=False)
     agy_fresh = is_fresh("agy") if agy_on else False
     agy_failed = cached_entry("agyFailed") or {}
+    agy_cache_hit = False
     if not agy_on:
         agy, agy_err, agy_stale, drop_agy = None, None, False, False
     elif skip_network:
@@ -4140,6 +5268,8 @@ def main():
             agy = cached_entry("agy")
             agy_err, agy_stale, drop_agy = agy_failed.get("error") or "读取失败", agy is not None, False
         else:
+            agy_cache_hit = bool(
+                agy_fresh and not manual_network and cached_entry("agy") is not None)
             agy, agy_err, agy_stale, drop_agy = resolve(
                 agy_on, fetch_agy, cached_entry("agy"),
                 agy_fresh and not manual_network)
@@ -4189,6 +5319,39 @@ def main():
     state.pop("ts", None)
     save_state(state)
 
+    def fetched_successfully(source, enabled, cache_hit, data, err, stale):
+        if not enabled or cache_hit or stale or err:
+            return False
+        if source != "codex" and skip_network:
+            return False
+        return isinstance(data, dict) and not data.get("error")
+
+    fetched = {}
+    for source, enabled, cache_hit, data, err, stale in (
+            ("cursor", cursor_on, cursor_cache_hit, cursor, cursor_err, cursor_stale),
+            ("deepseek", deepseek_on, deepseek_cache_hit, deepseek, deepseek_err, deepseek_stale),
+            ("claude", claude_on, claude_cache_hit, claude, claude_err, claude_stale),
+            ("codex", codex_on, codex_cache_hit, codex, codex_err, codex_stale),
+            ("agy", agy_on, agy_cache_hit, agy, agy_err, agy_stale)):
+        if fetched_successfully(source, enabled, cache_hit, data, err, stale):
+            fetched[source] = data
+    # 历史读写完全独立于取数和菜单：任何失败都只影响趋势，不影响本轮输出。
+    try:
+        record_histories(cfg, fetched, now)
+    except Exception:
+        pass
+    trends = {}
+    try:
+        trends = build_trends(cfg, {
+            "cursor": cursor if cursor_on else None,
+            "deepseek": deepseek if deepseek_on else None,
+            "claude": claude if claude_on else None,
+            "codex": codex if codex_on else None,
+            "agy": agy if agy_on else None,
+        }, now)
+    except Exception:
+        trends = {}
+
     credentials = build_credential_states(
         cfg,
         cursor=cursor, cursor_err=cursor_err,
@@ -4202,7 +5365,7 @@ def main():
                             codex, codex_err, codex_stale,
                             claude, claude_err, claude_stale,
                             agy, agy_err, agy_stale,
-                            credentials=credentials)
+                            credentials=credentials, trends=trends)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 

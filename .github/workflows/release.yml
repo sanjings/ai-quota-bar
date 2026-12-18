@@ -2,7 +2,7 @@ name: Release
 
 # 版本 tag（v*）推送到 GitHub 时，在 macOS 上打出与 native/package.sh 相同的 zip，
 # 并挂到同名 Release。应用默认只提示新版本；自动替换在设置里另开，且要用户确认。
-# 日常 push / PR 仍走 ci.yml（ubuntu，不编译 Swift）。
+# 日常 push / PR 仍走 ci.yml（ubuntu 检查 + macOS 真实编译与自测）。
 
 on:
   push:

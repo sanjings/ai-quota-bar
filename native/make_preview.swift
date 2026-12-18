@@ -140,7 +140,7 @@ private func syntheticPayload() -> [String: Any] {
     var menu: [[String: Any]] = []
     menu.append(sectionTitle("ChatGPT"))
     menu.append(metricRow("5小时额度", 42.0, tone: "ok"))
-    menu.append(note("\t重置时间  09/18 14:00 · 3 小时 45 分钟"))
+    menu.append(note("\t重置时间  09/18 14:00 · 4 小时 19 分钟"))
     menu.append(trendRow(
         "趋势  预计剩余 2 小时 30 分钟",
         values: [26, 28, 30, 31, 33, 35, 38, 42],
@@ -150,9 +150,9 @@ private func syntheticPayload() -> [String: Any] {
     menu.append(separator())
     menu.append(sectionTitle("Claude"))
     menu.append(metricRow("5小时额度", 28.0, tone: "ok"))
-    menu.append(note("\t重置时间  09/18 13:00 · 2 小时 50 分钟"))
+    menu.append(note("\t重置时间  09/18 13:00 · 3 小时 19 分钟"))
     menu.append(metricRow("周额度", 46.0, tone: "ok"))
-    menu.append(note("\t重置时间  09/21 08:00 · 3 天 2 小时"))
+    menu.append(note("\t重置时间  09/21 08:00 · 2 天 22 小时"))
 
     menu.append(separator())
     menu.append(titledMeter("Cursor Pro", 61.0, tone: "warn"))
@@ -221,7 +221,12 @@ private func renderView(_ view: NSView, dark: NSAppearance) -> NSImage? {
     rep.size = size
 
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
+    let viewContext = NSGraphicsContext(cgContext: context.cgContext, flipped: view.isFlipped)
+    if view.isFlipped {
+        context.cgContext.translateBy(x: 0, y: size.height)
+        context.cgContext.scaleBy(x: 1, y: -1)
+    }
+    NSGraphicsContext.current = viewContext
     dark.performAsCurrentDrawingAppearance {
         view.appearance = dark
         view.draw(view.bounds)

@@ -1190,6 +1190,14 @@ def commandcode_active_windows(data, now=None):
     return rows
 
 
+def commandcode_trend_suppressed(window):
+    """超限但未满 100% 的窗口跳过趋势预测；满 100% 保留「额度已用尽」语义。"""
+    if not isinstance(window, dict) or window.get("exceeded") is not True:
+        return False
+    pct = _finite_number(window.get("pct"))
+    return pct is not None and pct < 100.0
+
+
 def normalize_source_order(raw):
     """只保留已知数据源，去重，缺的按默认顺序补在后面。"""
     ordered = []
@@ -2217,6 +2225,10 @@ def build_trends(cfg, data_by_source, now, history_dir=None):
             series_map = doc.get("series") if isinstance(doc.get("series"), dict) else {}
             summaries = {}
             for key, metric in metrics.items():
+                if (source == "commandcode"
+                        and commandcode_trend_suppressed(data.get(key))):
+                    # 官方 marked 超限时速度预测会与危险色矛盾，直接跳过该窗口。
+                    continue
                 series = series_map.get(key)
                 if not isinstance(series, dict) or series.get("kind") != metric.get("kind"):
                     continue
@@ -3279,9 +3291,10 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                     reset = _finite_number(window.get("resetsAt"))
                     if reset is not None and reset > 0:
                         menu.append(reset_time_row(reset))
-                    row = trend_row("commandcode", key, tone)
-                    if row:
-                        menu.append(row)
+                    if not commandcode_trend_suppressed(window):
+                        row = trend_row("commandcode", key, tone)
+                        if row:
+                            menu.append(row)
                 if monthly_row is not None:
                     menu.append(monthly_row)
                     if isinstance(monthly, dict) and monthly.get("kind") == "percent":
@@ -5926,6 +5939,106 @@ def _expect_commandcode(expect):
                "新周期只有一个样本时不应显示旧周期趋势：%r" % (reset_trend,))
     finally:
         shutil.rmtree(hist)
+
+    # 超限窗口跳过趋势预测；颜色、重置时间和其他窗口趋势不受影响。
+    over_hist = tempfile.mkdtemp()
+    try:
+        over_reset = now + 7200
+        over_old = parse_commandcode({
+            "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {
+                "fiveHour": {"used": 20, "cap": 100, "exceeded": False,
+                             "resetAt": over_reset * 1000},
+                "weekly": {"used": 20, "cap": 100, "exceeded": False,
+                           "resetAt": over_reset * 1000},
+            },
+        }, subs_fixture, now=now - 600)
+        over_new = parse_commandcode({
+            "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {
+                "fiveHour": {"used": 40, "cap": 100, "exceeded": False,
+                             "resetAt": over_reset * 1000},
+                "weekly": {"used": 40, "cap": 100, "exceeded": True,
+                           "resetAt": over_reset * 1000},
+            },
+        }, subs_fixture, now=now)
+        record_histories(cfg, {"commandcode": over_old}, now - 600,
+                         history_dir=over_hist)
+        record_histories(cfg, {"commandcode": over_new}, now,
+                         history_dir=over_hist)
+        over_trends = build_trends(
+            cfg, {"commandcode": over_new}, now, history_dir=over_hist)
+        over_summary = over_trends.get("commandcode", {})
+        expect("fiveHour" in over_summary and "weekly" not in over_summary
+               and over_summary["fiveHour"].get("status") == "deplete"
+               and format_trend_text(over_summary["fiveHour"])
+               == "预计剩余 30 分钟",
+               "超限周窗口应跳过趋势预测，5 小时正常窗口不受影响：%r"
+               % (over_trends,))
+        over_new.update({"ts": now, "credId": "cid"})
+        over_payload = build_payload(
+            cfg, None, None, False, None, None, False, None, None, False,
+            None, None, False, None, None, False, commandcode=over_new,
+            trends=over_trends)
+        over_cols = [c for c in over_payload["columns"]
+                     if c["label"] == "CommandCode"]
+        expect(over_cols and over_cols[0]["value"] == "40%\u200a/\u200a40%"
+               and over_cols[0]["color"] == COLOR["danger"],
+               "超限周窗口菜单栏仍应标红：%r" % (over_cols,))
+        over_sections = _menu_sections(over_payload["menu"])
+        over_cc = next((sec for sec in over_sections
+                        if sec and any("Command Code" in _menu_text(e)
+                                       for e in sec)), [])
+        over_texts = [_menu_text(entry) for entry in over_cc]
+        over_week_index = next(
+            (i for i, text in enumerate(over_texts)
+             if "\t周额度\t40.0%" in text), -1)
+        expect(over_week_index >= 0
+               and over_week_index + 1 < len(over_texts)
+               and over_texts[over_week_index + 1].startswith("\t重置时间  ")
+               and sum("预计剩余 30 分钟" in text for text in over_texts) == 1
+               and not any("本窗口够用" in text for text in over_texts)
+               and (over_week_index + 2 >= len(over_texts)
+                    or not any(k in over_texts[over_week_index + 2]
+                               for k in ("预计剩余", "本窗口够用", "额度已用尽"))),
+               "超限周窗口不得显示趋势预测，且保留危险色与重置时间：%r"
+               % (over_texts,))
+        full_hist = tempfile.mkdtemp()
+        try:
+            full_reset = (now + 10800) * 1000
+            full_old = parse_commandcode({
+                "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                            "freeCredits": 0},
+                "windowLimits": {
+                    "weekly": {"used": 80, "cap": 100, "exceeded": False,
+                               "resetAt": full_reset},
+                },
+            }, subs_fixture, now=now - 600)
+            full_new = parse_commandcode({
+                "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                            "freeCredits": 0},
+                "windowLimits": {
+                    "weekly": {"used": 120, "cap": 100, "exceeded": True,
+                               "resetAt": full_reset},
+                },
+            }, subs_fixture, now=now)
+            record_histories(cfg, {"commandcode": full_old}, now - 600,
+                             history_dir=full_hist)
+            record_histories(cfg, {"commandcode": full_new}, now,
+                             history_dir=full_hist)
+            full_trends = build_trends(
+                cfg, {"commandcode": full_new}, now, history_dir=full_hist)
+            full_summary = full_trends.get("commandcode", {}).get("weekly")
+            expect(full_summary and full_summary.get("status") == "exhausted"
+                   and format_trend_text(full_summary) == "额度已用尽",
+                   "100%% 超限窗口保留额度已用尽趋势语义：%r"
+                   % (full_trends,))
+        finally:
+            shutil.rmtree(full_hist)
+    finally:
+        shutil.rmtree(over_hist)
 
     # 通知接入：只用 5 小时 / 每周，exceeded 危险，月度/过期不通知。
     import notify

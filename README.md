@@ -26,7 +26,7 @@ ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，�
 | Antigravity | Gemini 5 小时 / Gemini 7 天。某一档没有时不显示那一格。Argon 和 Claude 的额度只在详情里 |
 | Cursor / Grok Bot | Cursor Models / Others Models / Grok Bot。没有独立的 Grok Bot 额度时，标题退回「Cursor」，数字只有前两个 |
 | DeepSeek | 账户余额（不是百分比） |
-| Command Code | 默认关闭；开启后显示 5 小时额度已用 / 每周额度已用（与 Claude 同格式），没有可展示窗口时显示 `--`。月度额度/余额只在详情里 |
+| CommandCode | 菜单栏标题为 `CommandCode`（详情和设置仍显示 `Command Code`）。默认关闭；开启后显示 5 小时额度已用 / 每周额度已用（与 Claude 同格式），5 小时无活跃窗口但接口返回有效 `used=0` 时仍显示 `0%` 这一格；没有可展示窗口时显示 `--`。月度额度/余额只在详情里 |
 
 Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格；有第三格时，Grok Bot 的已用百分比也参与比较。
 
@@ -188,6 +188,8 @@ Cursor 登录态踢掉。若在 Cursor 里退出登录/重新登录，旧 token 
 Key 只写入本机 Keychain，不落库、不写日志、不进缓存/仓库/预览图/截图，界面也不回显。
 真实接口已由项目方用 owner 授权的 Key 完成只读核对：`/v1` 可用（`/alpha` 也返回 200，实现继续用 `/v1`），
 `credits` 与 `subscriptions` 两个 GET 均返回 200；无需 `orgId`，因此未调用 `whoami`。
+菜单栏列标题使用 `CommandCode`，详情与设置仍使用 `Command Code`；
+5 小时窗口无活跃计时（接口返回有效 `used=0` 且 `resetAt=0`/缺失）时仍显示 `0.0%`，但不显示重置时间，过期且 `used>0` 仍隐藏旧值；
 月度 Form A 的订阅周期结束时间仅在 active 且为有效未来时间时展示为月结时间（取 `subscriptions.currentPeriodEnd`，表示当前订阅周期/月结结束时刻，不声称下一次一定重置）；
 真实响应包含 `cancelAtPeriodEnd`/`cancelAt`/`canceledAt`，取消状态不影响月结时间显示，仍按 active + 有效未来 `currentPeriodEnd` 门控；
 真实 Keychain、真机 UI 与系统通知流程仍待真机验证。
@@ -250,6 +252,7 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 ### Command Code 额度与配置
 
 Command Code 默认关闭，用来查看 **5 小时 / 每周滚动额度** 以及 **月度额度或月度余额**。
+菜单栏标题显示 `CommandCode`（去掉中间空格，仅菜单栏列标题如此；详情面板和设置窗仍显示 `Command Code`）。
 菜单栏开启后只显示 5 小时与每周的已用百分比（与 Claude 同格式），不显示月度；
 详情按 `Command Code`、`5小时额度`、`每周额度`、`月度额度` / `月度余额` 的顺序排列。
 首次配置验证通过后详情自动显示，菜单栏仍保持默认关闭；可在「设置 Settings」→「数据源」 | 「凭据与充值」里单独调整。
@@ -285,9 +288,12 @@ urllib 默认 `Python-urllib/...` User-Agent 会被 Cloudflare 返回 HTTP 403�
 **窗口与月度规则**：
 
 - `windowLimits.fiveHour` / `weekly` 读取 `{used, cap, exceeded, resetAt}`，`resetAt` 为毫秒时间戳。
-  `cap <= 0`、缺失、为 0 或已过期视为未开始 / 不展示；百分比保留 1 位小数并封顶 `100.0%`，
+  `cap <= 0`、缺失或无效视为不可展示；百分比保留 1 位小数并封顶 `100.0%`，
   超过 100% 或 `used >= cap` 或 `exceeded=true` 用危险色；通知沿用现有预警 / 危险阈值，同一重置周期不重复。
-  5 小时 / 每周额度有进度条、重置时间与倒计时；本地历史样本足够时显示趋势结论，重置时隐藏。
+  5 小时无活跃窗口时（如 `resetAt=0`/缺失且有效的 `used=0, cap=3`）仍显示「5小时额度 0.0%」和 0% 进度条，
+  只是不显示「重置时间」行；菜单栏随之保留这一格，例如 `0%/28%`。
+  `resetAt` 已过期且 `used>0` 仍按过期旧值隐藏，不展示旧消耗。
+  有有效未来 `resetAt` 的 5 小时 / 每周额度有进度条、重置时间与倒计时；本地历史样本足够时显示趋势结论，重置时隐藏。
 - 月度：只有当 `subscriptions` 为 `active` 订阅（大小写不敏感）且 `planId` 在套餐表内，且 `monthlyCredits` / `purchasedCredits` / `freeCredits` 齐全时，
   才按 Form A 计算百分比：
   `totalRemaining = max(monthly,0) + max(purchased,0) + max(free,0)`，
@@ -304,7 +310,8 @@ urllib 默认 `Python-urllib/...` User-Agent 会被 Cloudflare 返回 HTTP 403�
 - 不满足 Form A（未知 `planId`、订阅缺失或非 active、任一字段缺失）时退回 Form B：
   只显示一行中性的「月度余额」数值（`monthlyCredits`），不显示进度条、百分比、日期、预测、阈值着色、趋势或通知；
   `monthlyCredits` 也缺失时不显示该行。
-- 5 小时 / 每周都没有可展示窗口时只展示月度；全部缺失或解析失败时显示现有 `Command Code 不可用` 失败空态，不编造 `0%`。
+- 5 小时 / 每周都没有可展示窗口时只展示月度；全部缺失或解析失败时显示现有 `Command Code 不可用` 失败空态，不编造 `0%`
+  （只有接口明确返回有效 `used=0` 且 `cap>0` 的空闲窗口才展示 `0.0%`）。
   未配置时显示中性未配置空态和「去设置…」，与 DeepSeek / Claude / Cursor 的入口一致。
 
 **套餐月度上限表**（credits，来自官方 CLI v1.96.2，不是接口下发字段；官方调整套餐时需要同步维护）：

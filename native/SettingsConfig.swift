@@ -134,8 +134,11 @@ enum ConfigStore {
         var claudeDetail: Bool
         var agyMenu: Bool
         var agyDetail: Bool
+        var commandcodeMenu: Bool
+        var commandcodeDetail: Bool
         var keychainService: String
         var claudeKeychainService: String
+        var commandcodeKeychainService: String
         var lowBalanceThreshold: NSNumber
         var showBars: Bool
         var barWidth: NSNumber
@@ -158,6 +161,7 @@ enum ConfigStore {
             let deepseek = root["deepseek"] as? NSDictionary
             let claude = root["claude"] as? NSDictionary
             let agy = root["agy"] as? NSDictionary
+            let commandcode = root["commandcode"] as? NSDictionary
             let display = root["display"] as? NSDictionary
             let cache = display?["cacheSeconds"] as? NSDictionary
             let thresholds = root["thresholds"] as? NSDictionary
@@ -168,6 +172,7 @@ enum ConfigStore {
             let deepseekPlaces = readPlaces(deepseek, defaultOn: true)
             let claudePlaces = readPlaces(claude, defaultOn: true)
             let agyPlaces = readPlaces(agy, defaultOn: false)
+            let commandcodePlaces = readPlaces(commandcode, defaultOn: false)
             let rawFetch = readNumber(cache?["fetch"], default: ConfigStore.defaultCacheFetchSeconds)
             let clampedFetch = ConfigStore.clampCacheFetch(rawFetch)
             return Form(
@@ -181,8 +186,11 @@ enum ConfigStore {
                 claudeDetail: claudePlaces.1,
                 agyMenu: agyPlaces.0,
                 agyDetail: agyPlaces.1,
+                commandcodeMenu: commandcodePlaces.0,
+                commandcodeDetail: commandcodePlaces.1,
                 keychainService: (deepseek?["keychainService"] as? String) ?? "deepseek-api-key",
                 claudeKeychainService: (claude?["keychainService"] as? String) ?? "claude-session-key",
+                commandcodeKeychainService: (commandcode?["keychainService"] as? String) ?? "commandcode-api-key",
                 lowBalanceThreshold: readNumber(deepseek?["lowBalanceThreshold"], default: 20),
                 showBars: readBool(display?["showBars"], default: true),
                 barWidth: readNumber(display?["barWidth"], default: 8),
@@ -211,6 +219,9 @@ enum ConfigStore {
             claude["keychainService"] = claudeKeychainService
             let agy = ConfigStore.child("agy", in: root)
             writePlaces(agyMenu, agyDetail, into: agy)
+            let commandcode = ConfigStore.child("commandcode", in: root)
+            writePlaces(commandcodeMenu, commandcodeDetail, into: commandcode)
+            commandcode["keychainService"] = commandcodeKeychainService
             let display = ConfigStore.child("display", in: root)
             display["showBars"] = showBars
             display["barWidth"] = barWidth

@@ -14,7 +14,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let onConfigureCredential: (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void
     private let environmentStatus: (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus
     private let initialGuideSource: OnboardingGuide.Source?
-    private let onboardingStore = OnboardingGuide.Store()
+    private let onboardingStore: OnboardingGuide.Store
     private var controls: SettingsControls?
     private var formStack: NSStackView?
     private var formScroll: NSScrollView?
@@ -24,6 +24,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var credentialRows: [SettingsFormLayout.CredentialKind: CredentialSettingsRow] = [:]
     private var activeDeepSeekService = SettingsFormLayout.CredentialKind.deepseek.defaultService
     private var activeClaudeService = SettingsFormLayout.CredentialKind.claude.defaultService
+    private var activeCommandcodeService = SettingsFormLayout.CredentialKind.commandcode.defaultService
     private var guideInstalled = false
     private var guideCard: GuideCardView?
     private var guideContent: NSStackView?
@@ -72,7 +73,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         onCheckUpdate: @escaping (@escaping (String) -> Void) -> Void,
         credentialStatus: @escaping (SettingsFormLayout.CredentialKind, String) -> SettingsFormLayout.CredentialStatus,
         onConfigureCredential: @escaping (SettingsFormLayout.CredentialKind, String, @escaping (Bool) -> Void) -> Void,
-        environmentStatus: @escaping (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus
+        environmentStatus: @escaping (OnboardingGuide.Source) -> SettingsFormLayout.CredentialStatus,
+        onboardingStore: OnboardingGuide.Store = OnboardingGuide.Store()
     ) {
         self.configPath = configPath
         self.initialGuideSource = initialGuideSource
@@ -81,6 +83,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         self.credentialStatus = credentialStatus
         self.onConfigureCredential = onConfigureCredential
         self.environmentStatus = environmentStatus
+        self.onboardingStore = onboardingStore
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: SettingsFormLayout.windowWidth, height: 560),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -124,6 +127,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let form = ConfigStore.Form.read(from: root)
             activeDeepSeekService = form.keychainService
             activeClaudeService = form.claudeKeychainService
+            activeCommandcodeService = form.commandcodeKeychainService
             let controls = SettingsControls(
                 form: form,
                 target: self,
@@ -203,7 +207,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let controls else { return (false, false) }
         let service = controls.service.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let claudeService = controls.claudeService.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !service.isEmpty, !claudeService.isEmpty else {
+        let commandcodeService = controls.commandcodeService.stringValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !service.isEmpty, !claudeService.isEmpty, !commandcodeService.isEmpty else {
             showAlert("钥匙串服务名不能为空。")
             return (false, false)
         }
@@ -228,8 +234,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             claudeDetail: controls.claudeDetail.state == .on,
             agyMenu: controls.agyMenu.state == .on,
             agyDetail: controls.agyDetail.state == .on,
+            commandcodeMenu: controls.commandcodeMenu.state == .on,
+            commandcodeDetail: controls.commandcodeDetail.state == .on,
             keychainService: service,
             claudeKeychainService: claudeService,
+            commandcodeKeychainService: commandcodeService,
             lowBalanceThreshold: low,
             showBars: controls.showBars.state == .on,
             barWidth: width,
@@ -256,8 +265,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         activeDeepSeekService = service
         activeClaudeService = claudeService
+        activeCommandcodeService = commandcodeService
         credentialRows[.deepseek]?.update(status: credentialStatus(.deepseek, activeDeepSeekService))
         credentialRows[.claude]?.update(status: credentialStatus(.claude, activeClaudeService))
+        credentialRows[.commandcode]?.update(
+            status: credentialStatus(.commandcode, activeCommandcodeService))
         onSaved()
         return (true, fetchClamped)
     }
@@ -504,6 +516,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 if succeeded {
                     self.guideConfirmed.insert(source)
                     self.credentialRows[kind]?.update(status: .configured)
+                    if kind == .commandcode {
+                        self.controls?.detailButton(.commandcode).state = .on
+                    }
                     self.advanceGuide(after: source)
                 } else {
                     self.guideNotice = "未通过校验，未写入；可重试或跳过此步。"
@@ -611,6 +626,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     self.onConfigureCredential(kind, currentService) { [weak self] succeeded in
                         guard succeeded else { return }
                         self?.credentialRows[kind]?.update(status: .configured)
+                        if kind == .commandcode {
+                            self?.controls?.detailButton(.commandcode).state = .on
+                        }
                     }
                 },
                 onTopUp: kind == .deepseek ? {
@@ -620,6 +638,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 } : nil)
             credentialRows[kind] = row
             return row
+        case .commandcodeHelp:
+            return wrappingLabel(SettingsFormLayout.commandcodeHelp, size: 12, color: .secondaryLabelColor)
         case .credentialHelp:
             return wrappingLabel(SettingsFormLayout.credentialHelp, size: 12, color: .secondaryLabelColor)
         case .notifications:
@@ -650,6 +670,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.service)
         case .claudeService:
             return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.claudeService)
+        case .commandcodeService:
+            return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.commandcodeService)
         case .cacheFetch:
             return labeledRow(SettingsFormLayout.fieldLabel(for: row), controls.cacheFetch)
         case .cacheLocal:
@@ -668,6 +690,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return SettingsFormLayout.CredentialKind.cursor.defaultService
         case .deepseek:
             return activeDeepSeekService
+        case .commandcode:
+            return activeCommandcodeService
         }
     }
 
@@ -789,8 +813,11 @@ private final class SettingsControls {
     let claudeDetail: NSButton
     let agyMenu: NSButton
     let agyDetail: NSButton
+    let commandcodeMenu: NSButton
+    let commandcodeDetail: NSButton
     let service: NSTextField
     let claudeService: NSTextField
+    let commandcodeService: NSTextField
     let lowBalance: NSTextField
     let showBars: NSButton
     let barWidth: NSTextField
@@ -817,8 +844,11 @@ private final class SettingsControls {
         claudeDetail = checkbox("详情", on: form.claudeDetail)
         agyMenu = checkbox("菜单栏", on: form.agyMenu)
         agyDetail = checkbox("详情", on: form.agyDetail)
+        commandcodeMenu = checkbox("菜单栏", on: form.commandcodeMenu)
+        commandcodeDetail = checkbox("详情", on: form.commandcodeDetail)
         service = editor(form.keychainService)
         claudeService = editor(form.claudeKeychainService)
+        commandcodeService = editor(form.commandcodeKeychainService)
         lowBalance = editor(ConfigStore.formatNumber(form.lowBalanceThreshold))
         showBars = checkbox("显示进度条", on: form.showBars)
         barWidth = editor(ConfigStore.formatNumber(form.barWidth))
@@ -852,6 +882,7 @@ private final class SettingsControls {
         case .deepseek: return deepseekMenu
         case .claude: return claudeMenu
         case .agy: return agyMenu
+        case .commandcode: return commandcodeMenu
         }
     }
 
@@ -862,6 +893,7 @@ private final class SettingsControls {
         case .deepseek: return deepseekDetail
         case .claude: return claudeDetail
         case .agy: return agyDetail
+        case .commandcode: return commandcodeDetail
         }
     }
 }
@@ -1232,7 +1264,7 @@ private final class CredentialSettingsRow: NSStackView {
         let nameLabel = NSTextField(labelWithString: kind.title)
         nameLabel.font = .systemFont(ofSize: 13, weight: .medium)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        nameLabel.widthAnchor.constraint(equalToConstant: 96).isActive = true
         addArrangedSubview(nameLabel)
 
         pill.setContentHuggingPriority(.required, for: .horizontal)
@@ -1271,3 +1303,31 @@ private final class CredentialSettingsRow: NSStackView {
         onTopUp?()
     }
 }
+
+#if PREVIEW
+extension SettingsWindowController {
+    /// 离屏预览用：使用临时配置和一次性 UserDefaults，不看真实配置/钥匙串。
+    static func preview(
+        configPath: String,
+        guideFocus: OnboardingGuide.Source? = nil,
+        credentialStatuses: [SettingsFormLayout.CredentialKind: SettingsFormLayout.CredentialStatus] = [:]
+    ) -> SettingsWindowController {
+        let suite = "wane.preview.onboarding.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let store = OnboardingGuide.Store(defaults: defaults)
+        store.isFinished = true
+        let controller = SettingsWindowController(
+            configPath: configPath,
+            initialGuideSource: guideFocus,
+            onSaved: {},
+            onCheckUpdate: { done in done("") },
+            credentialStatus: { kind, _ in credentialStatuses[kind] ?? .missing },
+            onConfigureCredential: { _, _, done in done(false) },
+            environmentStatus: { _ in .missing },
+            onboardingStore: store)
+        defaults.removePersistentDomain(forName: suite)
+        return controller
+    }
+}
+#endif

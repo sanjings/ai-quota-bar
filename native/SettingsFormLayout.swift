@@ -28,6 +28,7 @@ enum SettingsFormLayout {
 
     static let notificationHelp = "达到预警、危险，或余额低于阈值时各提醒一次。同一重置周期不重复。关掉后不再发送。"
     static let credentialHelp = "密钥仅写入本机钥匙串，不保存在配置文件中；更换后会立即校验并刷新，无需点击「应用」。"
+    static let commandcodeHelp = "API Key 获取路径：commandcode.ai → Studio → API Keys。只存本机钥匙串，不读取命令行登录文件。"
     static let updateHelp = "默认只在菜单提示，点一下打开 Release 页面。勾选并保存后，确认过才会安装，配置和缓存会保留。"
     static let saveHelp = "「应用」写入后不关窗口，下一轮刷新生效。「保存并关闭」成功后才关闭。直接关掉不会保存。"
     static let advancedHint = "服务名要和钥匙串条目一致。网络缓存最低 60 秒，一般不用改。"
@@ -38,6 +39,7 @@ enum SettingsFormLayout {
         case deepseek
         case claude
         case agy
+        case commandcode
 
         var title: String {
             switch self {
@@ -46,13 +48,14 @@ enum SettingsFormLayout {
             case .deepseek: return "DeepSeek"
             case .claude: return "Claude"
             case .agy: return "Antigravity"
+            case .commandcode: return "Command Code"
             }
         }
     }
 
     /// 从未调整过顺序时，设置列表、菜单栏、下拉详情都用这个顺序。
     /// Grok Bot 在 Cursor 块里，不单独出现。
-    static let defaultSourceOrder: [SourceID] = [.codex, .claude, .agy, .cursor, .deepseek]
+    static let defaultSourceOrder: [SourceID] = [.codex, .claude, .agy, .cursor, .deepseek, .commandcode]
 
     /// 丢掉未知和重复的 id，缺的按默认顺序补在后面。
     static func normalizeSourceOrder(_ raw: [String]?) -> [SourceID] {
@@ -79,12 +82,14 @@ enum SettingsFormLayout {
         case claude
         case cursor
         case deepseek
+        case commandcode
 
         var title: String {
             switch self {
             case .claude: return "Claude"
             case .cursor: return "Cursor"
             case .deepseek: return "DeepSeek"
+            case .commandcode: return "Command Code"
             }
         }
 
@@ -93,6 +98,7 @@ enum SettingsFormLayout {
             case .claude: return "claude-session-key"
             case .cursor: return "cursor-access-token"
             case .deepseek: return "deepseek-api-key"
+            case .commandcode: return "commandcode-api-key"
             }
         }
     }
@@ -124,8 +130,11 @@ enum SettingsFormLayout {
         switch (kind, status) {
         case (.cursor, .missing): return "配置 Token…"
         case (.cursor, .configured), (.cursor, .invalid): return "更换 Token…"
-        case (.claude, .missing), (.deepseek, .missing): return "配置密钥…"
-        case (.claude, .configured), (.claude, .invalid), (.deepseek, .configured), (.deepseek, .invalid):
+        case (.claude, .missing), (.deepseek, .missing), (.commandcode, .missing):
+            return "配置密钥…"
+        case (.claude, .configured), (.claude, .invalid),
+             (.deepseek, .configured), (.deepseek, .invalid),
+             (.commandcode, .configured), (.commandcode, .invalid):
             return "更换密钥…"
         }
     }
@@ -133,6 +142,7 @@ enum SettingsFormLayout {
     enum Row: Equatable {
         case source(SourceID)
         case credential(CredentialKind)
+        case commandcodeHelp
         case credentialHelp
         case notifications
         case notificationHelp
@@ -148,6 +158,7 @@ enum SettingsFormLayout {
         case advancedHint
         case deepseekService
         case claudeService
+        case commandcodeService
         case cacheFetch
         case cacheLocal
         case configPath
@@ -164,7 +175,8 @@ enum SettingsFormLayout {
         Section(
             title: "凭据与充值",
             advanced: false,
-            rows: [.credential(.claude), .credential(.cursor), .credential(.deepseek), .credentialHelp]),
+            rows: [.credential(.claude), .credential(.cursor), .credential(.deepseek),
+                   .credential(.commandcode), .commandcodeHelp, .credentialHelp]),
         Section(title: "通知", advanced: false, rows: [.notifications, .notificationHelp]),
         Section(title: "阈值", advanced: false, rows: [.warn, .danger, .lowBalance]),
         Section(title: "更新", advanced: false, rows: [.autoUpdate, .updateHelp, .checkUpdate, .updateStatus]),
@@ -172,7 +184,8 @@ enum SettingsFormLayout {
         Section(
             title: "高级",
             advanced: true,
-            rows: [.advancedHint, .deepseekService, .claudeService, .cacheFetch, .cacheLocal, .configPath]),
+            rows: [.advancedHint, .deepseekService, .claudeService, .commandcodeService,
+                   .cacheFetch, .cacheLocal, .configPath]),
     ]
 
     enum SaveAction: Equatable {
@@ -208,10 +221,11 @@ enum SettingsFormLayout {
         case .barWidth: return "进度条格数"
         case .deepseekService: return "DeepSeek 钥匙串服务名"
         case .claudeService: return "Claude 钥匙串服务名"
+        case .commandcodeService: return "Command Code 钥匙串服务名"
         case .cacheFetch: return "网络缓存（秒）"
         case .cacheLocal: return "本地缓存（秒）"
         case .configPath: return "配置文件"
-        case .source, .credential, .credentialHelp, .notifications, .notificationHelp, .showBars,
+        case .source, .credential, .commandcodeHelp, .credentialHelp, .notifications, .notificationHelp, .showBars,
              .autoUpdate, .updateHelp, .checkUpdate, .updateStatus, .advancedHint:
             return ""
         }

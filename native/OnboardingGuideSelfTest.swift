@@ -38,7 +38,7 @@ extension OnboardingGuide {
     }
 
     private static func expectCopyAndOrder() throws {
-        try expect(Source.allCases == [.codex, .claude, .agy, .cursor, .deepseek],
+        try expect(Source.allCases == [.codex, .claude, .agy, .cursor, .deepseek, .commandcode],
                    "引导步骤顺序应与默认数据源顺序一致")
         for source in Source.allCases {
             try expect(!source.title.isEmpty, "\(source) 缺少标题")
@@ -49,14 +49,22 @@ extension OnboardingGuide {
                    "ChatGPT 与 Antigravity 靠本机环境")
         try expect(Source.claude.credentialKind == .claude
                        && Source.cursor.credentialKind == .cursor
-                       && Source.deepseek.credentialKind == .deepseek,
-                   "Claude / Cursor / DeepSeek 靠钥匙串凭据")
+                       && Source.deepseek.credentialKind == .deepseek
+                       && Source.commandcode.credentialKind == .commandcode,
+                   "Claude / Cursor / DeepSeek / Command Code 靠钥匙串凭据")
         try expect(Source.claude.how.contains("sessionKey") && Source.cursor.how.contains("Bearer")
                        && Source.deepseek.how.contains("sk-") && Source.codex.how.contains("Codex CLI")
-                       && Source.agy.how.contains("agy"),
+                       && Source.agy.how.contains("agy")
+                       && Source.commandcode.how.contains("commandcode.ai")
+                       && Source.commandcode.how.contains("Studio")
+                       && Source.commandcode.how.contains("API Keys"),
                    "每一步都应说明凭据或环境怎么获得")
-        try expect(!Source.claude.verify.isEmpty && Source.claude.verify.contains("立即验证"),
-                   "凭据步骤应说明填入后立即验证")
+        try expect(!Source.claude.verify.isEmpty && Source.claude.verify.contains("立即验证")
+                       && Source.commandcode.verify.contains("立即验证")
+                       && Source.commandcode.why.contains("5 小时")
+                       && Source.commandcode.why.contains("每周")
+                       && Source.commandcode.why.contains("月度"),
+                   "凭据步骤应说明填入后立即验证，Command Code 应说明三类额度")
     }
 
     private static func expectAutoShowConditions() throws {
@@ -206,8 +214,11 @@ extension OnboardingGuide {
                    "环境检查应覆盖 Antigravity")
         try expect(Environment.configured(.codex, home: root.path),
                    "环境检查应覆盖 ChatGPT")
-        try expect(!Environment.configured(.cursor, home: root.path),
-                   "凭据类数据源不按本机环境判断")
+        try expect(!Environment.configured(.cursor, home: root.path)
+                       && !Environment.configured(.deepseek, home: root.path)
+                       && !Environment.configured(.claude, home: root.path)
+                       && !Environment.configured(.commandcode, home: root.path),
+                   "凭据类数据源不按本机环境判断，也不读取命令行登录文件")
     }
 
     private static func makeDefaults() -> (UserDefaults, String) {

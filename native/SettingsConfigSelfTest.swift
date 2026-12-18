@@ -65,6 +65,8 @@ extension ConfigStore {
             || !defaults.claudeMenu || !defaults.claudeDetail
             || defaults.agyMenu || defaults.agyDetail
             || defaults.claudeKeychainService != "claude-session-key"
+            || defaults.commandcodeMenu || defaults.commandcodeDetail
+            || defaults.commandcodeKeychainService != "commandcode-api-key"
             || defaults.autoUpdate || !defaults.notificationsEnabled {
             throw SettingsConfigTestFailure(description: "缺省配置不正确")
         }
@@ -164,6 +166,10 @@ extension ConfigStore {
               form.claudeMenu, form.claudeDetail else {
             throw SettingsConfigTestFailure(description: "没有读到原配置")
         }
+        if form.commandcodeMenu || form.commandcodeDetail
+            || form.commandcodeKeychainService != "commandcode-api-key" {
+            throw SettingsConfigTestFailure(description: "旧配置缺少 commandcode 时应使用默认关闭配置")
+        }
         form.showBars = false
         form.lowBalanceThreshold = try mustParse(formatNumber(form.lowBalanceThreshold))
         form.barWidth = try mustParse(formatNumber(form.barWidth))
@@ -176,6 +182,9 @@ extension ConfigStore {
         form.cursorDetail = false
         form.claudeMenu = false
         form.claudeDetail = false
+        form.commandcodeMenu = false
+        form.commandcodeDetail = true
+        form.commandcodeKeychainService = "commandcode-custom-service"
         form.write(into: loaded)
         try save(loaded, to: configURL.path)
 
@@ -234,6 +243,10 @@ extension ConfigStore {
         assert cfg["agy"]["detail"] is False
         assert cfg["deepseek"]["keychainService"] == "deepseek-api-key"
         assert cfg["deepseek"]["lowBalanceThreshold"] == 20
+        assert cfg["commandcode"]["enabled"] is True
+        assert cfg["commandcode"]["menu"] is False
+        assert cfg["commandcode"]["detail"] is True
+        assert cfg["commandcode"]["keychainService"] == "commandcode-custom-service"
         assert cfg["thresholds"]["warn"] == 50
         assert cfg["thresholds"]["danger"] == 80
         assert cfg["future"]["on"] is True

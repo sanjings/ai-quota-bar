@@ -849,6 +849,8 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     private func setContent(_ content: QuotaBarContent) {
         barView.content = content
         statusItem.length = barView.intrinsicContentSize.width
+        // 宽度变化后立即对齐；不能只依赖后续 layout 回调（不一定再触发）。
+        barView.syncFrameToWindow()
     }
 
     private func setError() {

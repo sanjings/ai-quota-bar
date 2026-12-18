@@ -62,7 +62,8 @@ extension OnboardingGuide {
         try expect(!Source.claude.verify.isEmpty && Source.claude.verify.contains("立即验证")
                        && Source.commandcode.verify.contains("立即验证")
                        && Source.commandcode.why.contains("5 小时")
-                       && Source.commandcode.why.contains("每周")
+                       && Source.commandcode.why.contains("周额度")
+                       && !Source.commandcode.why.contains("每周")
                        && Source.commandcode.why.contains("月度"),
                    "凭据步骤应说明填入后立即验证，Command Code 应说明三类额度")
     }

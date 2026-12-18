@@ -99,7 +99,7 @@ COMMANDCODE_PLAN_MONTHLY_CREDITS = {
 }
 COMMANDCODE_WINDOWS = (
     ("fiveHour", "5小时额度"),
-    ("weekly", "每周额度"),
+    ("weekly", "周额度"),
 )
 
 # 菜单栏、下拉详情、用量面板共用的数据源顺序。
@@ -1173,7 +1173,7 @@ def commandcode_active_window(window, now=None):
     # 没有活跃重置窗口时，只有真实 0% 的空闲窗口可展示（无重置时间行）；
     # used>0 的过期旧值仍隐藏。
     used = _finite_number(window.get("used"))
-    if pct == 0.0 and (used is None or used == 0.0):
+    if pct == 0.0 and used == 0.0:
         return {"pct": 0.0, "exceeded": False}
     return None
 
@@ -5208,7 +5208,7 @@ def _expect_commandcode(expect):
     expected_monthly = (10.0 - 8.3308) / 10.0 * 100.0
     parsed = parse_commandcode(credits_fixture, subs_fixture, now=now)
     expect(parsed["fiveHour"]["pct"] == 12.0 and parsed["weekly"]["pct"] == 34.0,
-           "5 小时 / 每周百分比不对：%r" % (parsed,))
+           "5 小时 / 周百分比不对：%r" % (parsed,))
     expect(parsed["fiveHour"]["resetsAt"] == future,
            "resetAt 毫秒应换算为秒：%r" % (parsed["fiveHour"],))
     expect(parsed["monthly"].get("kind") == "percent"
@@ -5219,8 +5219,8 @@ def _expect_commandcode(expect):
            "真实结构/individual-go-v1 月度百分比或 ISO-8601 月结时间不对：%r" % (
                parsed.get("monthly"),))
 
-    # 5 小时窗口重置后、下次使用前接口返回 used=0、resetAt=0：显示有效 0.0%，
-    # 只是不带重置时间；周额度与月度不受影响。
+    # 滚动窗口重置后、下次使用前接口返回 used=0、resetAt=0：5 小时与周
+    # 都应显示有效 0.0%，只是不带重置时间；另一个窗口和月度不受影响。
     idle_credits = {
         "credits": {"monthlyCredits": 8.3308254103,
                     "purchasedCredits": 0, "freeCredits": 0},
@@ -5248,20 +5248,52 @@ def _expect_commandcode(expect):
     expect(commandcode_active_window(
         {"pct": 0.0, "used": 10, "resetsAt": 0}, now=now) is None,
         "used>0 的过期窗口即使 pct 被改成 0 也不能展示旧值")
-    for reset_value in (None, "missing", (int(now) - 60) * 1000):
+    expect(commandcode_active_window(
+        {"pct": 0.0, "resetsAt": 0}, now=now) is None,
+        "缺少 used 的窗口不能当作空闲 0% 展示")
+    for reset_value in (0, None, "missing", (int(now) - 60) * 1000):
         no_reset_zero = parse_commandcode({
             "credits": {"monthlyCredits": 8.3308,
                         "purchasedCredits": 0, "freeCredits": 0},
             "windowLimits": {
                 "fiveHour": {"used": 0, "cap": 3,
                              "resetAt": reset_value},
+                "weekly": {"used": 0, "cap": 6,
+                           "resetAt": reset_value},
             },
         }, subs_fixture, now=now)
-        expect(no_reset_zero["fiveHour"] is not None
-               and no_reset_zero["fiveHour"]["pct"] == 0.0
-               and "resetsAt" not in no_reset_zero["fiveHour"],
-               "used=0 且 resetAt 缺失/0/过期时应显示 0%% 且无重置时间：%r / %r"
-               % (reset_value, no_reset_zero.get("fiveHour")))
+        for key in ("fiveHour", "weekly"):
+            window = no_reset_zero.get(key)
+            expect(window is not None
+                   and window["pct"] == 0.0
+                   and "resetsAt" not in window
+                   and window["exceeded"] is False,
+                   "%s: used=0 且 resetAt 缺失/0/过期时应显示 0%% 且无重置时间：%r / %r"
+                   % (key, reset_value, window))
+        no_reset_windows = commandcode_active_windows(no_reset_zero, now=now)
+        expect([key for key, _label, _window in no_reset_windows]
+               == ["fiveHour", "weekly"]
+               and all("resetsAt" not in w and w["pct"] == 0.0
+                       for _key, _label, w in no_reset_windows),
+               "两个空闲窗口都应进入活动窗口列表且不带重置时间：%r / %r"
+               % (reset_value, no_reset_windows))
+    both_idle_parsed = parse_commandcode({
+        "credits": {"monthlyCredits": 8.3308254103,
+                    "purchasedCredits": 0, "freeCredits": 0},
+        "windowLimits": {
+            "fiveHour": {"used": 0, "cap": 3, "exceeded": False, "resetAt": 0},
+            "weekly": {"used": 0, "cap": 6, "exceeded": False, "resetAt": 0},
+        },
+    }, subs_fixture, now=now)
+    both_idle_windows = commandcode_active_windows(both_idle_parsed, now=now)
+    expect([key for key, _label, _window in both_idle_windows]
+           == ["fiveHour", "weekly"]
+           and all(w["pct"] == 0.0 and "resetsAt" not in w
+                   for _key, _label, w in both_idle_windows),
+           "5 小时与周同时空闲时应都展示 0%% 且无重置时间：%r"
+           % (both_idle_windows,))
+    expect(collect_history_metrics("commandcode", both_idle_parsed, now) == {},
+           "无重置时间的空闲窗口不应写入历史趋势")
     idle_windows = commandcode_active_windows(idle_parsed, now=now)
     expect([key for key, _label, _window in idle_windows]
            == ["fiveHour", "weekly"]
@@ -5590,8 +5622,9 @@ def _expect_commandcode(expect):
     texts = [_menu_text(entry) for entry in cc_section]
     expect(any("Command Code" in text for text in texts)
            and "\t5小时额度\t12.0%" in texts
-           and "\t每周额度\t34.0%" in texts
-           and texts.index("\t5小时额度\t12.0%") < texts.index("\t每周额度\t34.0%"),
+           and "\t周额度\t34.0%" in texts
+           and texts.index("\t5小时额度\t12.0%") < texts.index("\t周额度\t34.0%")
+           and not any("每周额度" in text for text in texts),
            "详情顺序或标签不对：%r" % (texts,))
     expect(sum("重置时间" in text for text in texts) == 2
            and sum("月结时间" in text for text in texts) == 1
@@ -5648,7 +5681,8 @@ def _expect_commandcode(expect):
     expect(idle_hour_index >= 0
            and idle_texts[idle_hour_index] == "\t5小时额度\t0.0%"
            and idle_hour_index + 1 < len(idle_texts)
-           and idle_texts[idle_hour_index + 1] == "\t每周额度\t27.8%"
+           and idle_texts[idle_hour_index + 1] == "\t周额度\t27.8%"
+           and not any("每周额度" in text for text in idle_texts)
            and sum("重置时间" in text for text in idle_texts) == 1
            and sum("月结时间" in text for text in idle_texts) == 1
            and any("\t月度额度\t" in text and "16.7%" in text
@@ -5658,6 +5692,37 @@ def _expect_commandcode(expect):
     expect(any("Command Code" in text for text in idle_texts)
            and "CommandCode" not in "\n".join(idle_texts),
            "详情标题仍应是 Command Code：%r" % (idle_texts,))
+
+    both_idle_data = dict(both_idle_parsed)
+    both_idle_data.update({"ts": now, "credId": "cid"})
+    both_idle_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=both_idle_data)
+    both_idle_cols = [col for col in both_idle_payload["columns"]
+                      if col["label"] == "CommandCode"]
+    expect(len(both_idle_cols) == 1
+           and both_idle_cols[0]["value"] == "0%\u200a/\u200a0%"
+           and both_idle_cols[0]["color"] == COLOR["ok"],
+           "5 小时与周同时空闲时菜单栏应显示两格 0%%/0%%：%r" % (both_idle_cols,))
+    both_idle_sections = _menu_sections(both_idle_payload["menu"])
+    both_idle_cc = next((sec for sec in both_idle_sections
+                         if sec and any("Command Code" in _menu_text(e)
+                                        for e in sec)), [])
+    both_idle_texts = [_menu_text(entry) for entry in both_idle_cc]
+    both_idle_hour = next(
+        (i for i, text in enumerate(both_idle_texts)
+         if "\t5小时额度\t" in text), -1)
+    expect(both_idle_hour >= 0
+           and both_idle_texts[both_idle_hour] == "\t5小时额度\t0.0%"
+           and both_idle_hour + 1 < len(both_idle_texts)
+           and both_idle_texts[both_idle_hour + 1] == "\t周额度\t0.0%"
+           and not any("每周额度" in text for text in both_idle_texts)
+           and not any("重置时间" in text for text in both_idle_texts)
+           and sum("月结时间" in text for text in both_idle_texts) == 1
+           and any("\t月度额度\t" in text and "16.7%" in text
+                   for text in both_idle_texts),
+           "两个窗口同时空闲时详情应各显示 0.0%% 且无重置时间，月度不变：%r"
+           % (both_idle_texts,))
 
     # 超限 / 过期 / 只有月度余额 / 套餐回退的详情和菜单栏。
     exceed_credits = {
@@ -5684,8 +5749,8 @@ def _expect_commandcode(expect):
            and "100.0%" in _menu_text(hour_row)
            and any(seg.get("tone") == "danger" for seg in hour_row.get("segments") or []),
            "超限详情应封顶 100.0%% 并危险色：%r" % (hour_row,))
-    expect(not any("每周额度" in _menu_text(e) for e in exceed_payload["menu"]),
-           "resetAt=0 的每周窗口不应展示旧值或 0%%")
+    expect(not any("周额度" in _menu_text(e) for e in exceed_payload["menu"]),
+           "resetAt=0 的周窗口不应展示旧值或 0%%")
     balance_rows = [e for e in exceed_payload["menu"] if "月度余额" in _menu_text(e)]
     exceed_blob = _menu_blob(exceed_payload)
     expect(len(balance_rows) == 1 and "7.5" in _menu_text(balance_rows[0])
@@ -5727,7 +5792,7 @@ def _expect_commandcode(expect):
     only_blob = _menu_blob(only_payload)
     expect("月度余额" in only_blob and "3.25" in only_blob
            and "重置时间" not in only_blob and "月结时间" not in only_blob
-           and "5小时额度" not in only_blob and "每周额度" not in only_blob,
+           and "5小时额度" not in only_blob and "周额度" not in only_blob,
            "只有月度余额时详情不对且不应有重置/月结时间：%s" % only_blob)
 
     # active Form A 但 currentPeriodEnd 缺失/已过期：仍显示月度额度，不显示月结时间。

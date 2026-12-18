@@ -1124,7 +1124,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         ② 进入 Studio → API Keys 创建 API Key
         ③ 复制 API Key，粘贴到下面
 
-        只用于读取 Command Code 的 5 小时 / 每周额度与月度额度或余额。
+        只用于读取 Command Code 的 5 小时 / 周额度与月度额度或余额。
         密钥只写入本机 Keychain，不保存明文，也不读取命令行登录文件。
         """,
         placeholder: "API Key",

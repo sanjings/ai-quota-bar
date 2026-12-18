@@ -40,7 +40,7 @@ enum OnboardingGuide {
             case .deepseek:
                 return "在菜单栏显示 DeepSeek 账户余额与充值 / 赠金拆分。"
             case .commandcode:
-                return "查看 Command Code 的 5 小时与每周额度，详情里还有月度额度或余额；菜单栏默认不显示。"
+                return "查看 Command Code 的 5 小时与周额度，详情里还有月度额度或余额；菜单栏默认不显示。"
             }
         }
 

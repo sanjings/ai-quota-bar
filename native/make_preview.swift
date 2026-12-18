@@ -433,7 +433,7 @@ private enum CommandCodeShots {
         let menu: [[String: Any]] = [
             sectionTitle("Command Code"),
             metricRow("5小时额度", 0.0, tone: "ok"),
-            metricRow("每周额度", 27.8, tone: "ok"),
+            metricRow("周额度", 27.8, tone: "ok"),
             note("\t重置时间  12/22 09:00 · 3 天 19 小时"),
             metricRow("月度额度", 16.7, tone: "ok"),
             note("\t月结时间  01/08 00:00 · 20 天 14 小时"),

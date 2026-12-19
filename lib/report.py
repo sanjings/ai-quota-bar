@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Cursor / DeepSeek / Claude 额度采集与输出。
+"""Cursor / DeepSeek / Claude / Command Code 额度采集与输出。
 
 由 quota.1m.sh 调用，向 stdout 输出结构化 JSON（供原生菜单栏 App 消费）。
 
@@ -75,6 +75,37 @@ CLAUDE_USAGE_URL = "https://claude.ai/api/organizations/%s/usage"
 CLAUDE_KEYCHAIN_SERVICE = "claude-session-key"
 CLAUDE_SESSION_PREFIX = "sk-ant-sid"
 
+# Command Code 只读用量接口。已用 owner 授权 Key 只读核对：
+# /v1/billing/credits 与 /v1/billing/subscriptions 可用，无需 orgId/whoami。
+# urllib 默认 User-Agent 会被 Cloudflare 返回 403，必须带固定自定义 UA。
+# 仅调用这两个 GET；whoami 未接入，usage summary 未获批准。
+COMMANDCODE_BASE_URL = "https://api.commandcode.ai"
+COMMANDCODE_CREDITS_URL = COMMANDCODE_BASE_URL + "/v1/billing/credits"
+COMMANDCODE_SUBSCRIPTIONS_URL = COMMANDCODE_BASE_URL + "/v1/billing/subscriptions"
+COMMANDCODE_USER_AGENT = "Wane/0.4.1"
+COMMANDCODE_KEYCHAIN_SERVICE = "commandcode-api-key"
+# 官方 CLI v1.96.2 的 projectUsageView 内置套餐月度上限（credits）。
+# 这是官方 CLI 的硬编码表，不是接口下发字段；官方调整套餐时需要同步维护。
+COMMANDCODE_PLAN_MONTHLY_CREDITS = {
+    "individual-go": 10.0,
+    "individual-go-v1": 10.0,
+    "individual-goat": 70.0,
+    "individual-pro": 30.0,
+    "individual-pro-v1": 80.0,
+    "individual-provider": 15.0,
+    "individual-max": 150.0,
+    "individual-ultra": 300.0,
+    "teams-pro": 40.0,
+}
+COMMANDCODE_WINDOWS = (
+    ("fiveHour", "5小时额度"),
+    ("weekly", "周额度"),
+)
+
+# 菜单栏、下拉详情、用量面板共用的数据源顺序。
+# 从未保存过顺序时，就是现在菜单栏的顺序。Grok Bot 在 Cursor 块里，不单独排。
+SOURCE_ORDER_DEFAULT = ("codex", "claude", "agy", "cursor", "deepseek", "commandcode")
+
 # Codex CLI 会话记录目录：订阅额度数据（rate_limits）写在 rollout jsonl 里，
 # 每个 turn 结束刷新一次。纯本地文件解析，无网络请求。
 CODEX_SESSIONS_DIR = os.path.join(HOME, ".codex", "sessions")
@@ -109,14 +140,21 @@ DEFAULT_CONFIG = {
         "keychainService": CLAUDE_KEYCHAIN_SERVICE,
     },
     "agy": {"enabled": False},
+    "commandcode": {
+        "enabled": False,
+        "menu": False,
+        "detail": False,
+        "keychainService": COMMANDCODE_KEYCHAIN_SERVICE,
+    },
     "display": {
-        # 缓存 TTL 按获取方式分两档：fetch=走网络的 provider（Cursor/DeepSeek/Claude），
+        # 缓存 TTL 按获取方式分两档：fetch=走网络的 provider（Cursor/DeepSeek/Claude/Command Code），
         # local=纯本地读取的 provider（ChatGPT 扫 Codex 会话文件，成本≈0）。
         # App 每 60s 调用一次：local 档必然过期 → 重读；fetch 档命中 → 不发请求。
         # 新增 provider 只需决定归哪档，App 侧无需感知。
         "cacheSeconds": {"fetch": FETCH_CACHE_DEFAULT_SECONDS, "local": 20},
         "showBars": True,
         "barWidth": 8,
+        "sourceOrder": list(SOURCE_ORDER_DEFAULT),
     },
     "thresholds": {"warn": 50.0, "danger": 80.0},
     # 缺省打开。设置面板可以关掉。判断仍用上面的 thresholds 和低余额阈值。
@@ -180,6 +218,11 @@ def normalize_config(user_cfg):
         cache = dict(DEFAULT_CONFIG["display"]["cacheSeconds"])
         display["cacheSeconds"] = cache
     cache["fetch"] = clamp_fetch_cache_seconds(cache.get("fetch"))
+    raw_order = display.get("sourceOrder")
+    display["sourceOrder"] = (
+        normalize_source_order(raw_order)
+        if raw_order is not None else list(SOURCE_ORDER_DEFAULT)
+    )
     return cfg
 
 
@@ -899,9 +942,260 @@ def fetch_claude(service):
     return parsed
 
 
-# 菜单栏、下拉详情、用量面板共用的数据源顺序。
-# 从未保存过顺序时，就是现在菜单栏的顺序。Grok Bot 在 Cursor 块里，不单独排。
-SOURCE_ORDER_DEFAULT = ("codex", "claude", "agy", "cursor", "deepseek")
+# --------------------------------------------------------------------------
+# Command Code（5 小时 / 每周滚动窗口与月度限额）
+# --------------------------------------------------------------------------
+
+def _commandcode_unwrap(payload):
+    """兼容顶层字段和 ``{"data": {...}}`` 包装；没有 dict 包装时原样返回。"""
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        return payload["data"]
+    return payload
+
+
+def _commandcode_subscription(payload):
+    """取订阅对象。允许 data 包装或 subscriptions 列表，优先 active 项。"""
+    if not isinstance(payload, dict):
+        return {}
+    raw = payload.get("data", payload)
+    if isinstance(raw, list):
+        items = [item for item in raw if isinstance(item, dict)]
+        for item in items:
+            if str(item.get("status") or "").strip().lower() == "active":
+                return item
+        return items[0] if items else {}
+    if isinstance(raw, dict):
+        if not raw and any(key in payload for key in ("planId", "status")):
+            return payload
+        nested = raw.get("subscription")
+        return nested if isinstance(nested, dict) else raw
+    return {}
+
+
+def _parse_commandcode_window(raw, now):
+    if not isinstance(raw, dict):
+        return None
+    cap = _finite_number(raw.get("cap"))
+    used = _finite_number(raw.get("used"))
+    if cap is None or cap <= 0 or used is None or used < 0:
+        return None
+    raw_pct = used / cap * 100.0
+    exceeded = raw.get("exceeded") is True or used >= cap or raw_pct > 100.0
+    reset = parse_time(raw.get("resetAt"))
+    if not reset or reset <= now:
+        # 滚动窗口重置后、下次使用前接口会返回 used=0 且 resetAt=0/缺失：
+        # 这是有效的空闲 0.0% 窗口，保留数值但不带重置时间。
+        # resetAt 已过期且 used>0 时仍按旧值过期处理，不展示旧消耗。
+        if used > 0:
+            return None
+    window = {
+        "pct": min(raw_pct, 100.0),
+        "rawPct": raw_pct,
+        "used": used,
+        "cap": cap,
+        "exceeded": bool(exceeded),
+    }
+    if reset and reset > now:
+        window["resetsAt"] = reset
+    return window
+
+
+def _parse_commandcode_monthly(credits, subscription, now):
+    # 真实响应把额度字段放在顶层 credits 对象里；兼容旧的扁平 fixture。
+    values = credits.get("credits")
+    if not isinstance(values, dict):
+        values = credits
+    monthly = _finite_number(values.get("monthlyCredits"))
+    purchased = _finite_number(values.get("purchasedCredits"))
+    free = _finite_number(values.get("freeCredits"))
+
+    def plan_id(value):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    plan_raw = plan_id(subscription.get("planId")) or plan_id(values.get("planId"))
+    plan_key = plan_raw.lower() if plan_raw else None
+    plan_cap = COMMANDCODE_PLAN_MONTHLY_CREDITS.get(plan_key) if plan_key else None
+    status = str(subscription.get("status") or "").strip().lower()
+    if (status == "active" and plan_cap is not None
+            and monthly is not None and purchased is not None and free is not None):
+        total_remaining = (
+            max(monthly, 0.0) + max(purchased, 0.0) + max(free, 0.0))
+        total_pool = (
+            max(float(plan_cap), monthly) + max(purchased, 0.0) + max(free, 0.0))
+        if total_pool > 0:
+            pct = (total_pool - total_remaining) / total_pool * 100.0
+            pct = min(max(pct, 0.0), 100.0)
+            entry = {
+                "kind": "percent",
+                "pct": pct,
+                "exceeded": pct >= 100.0,
+                "planId": plan_key,
+            }
+            # 订阅周期结束时间只在 active 且为有效未来时间时作为月度「月结时间」；
+            # 它是当前订阅周期的结束/月结时刻，不声称下一次一定重置；缺失、
+            # 无法解析或已过期都不展示，也不编造。
+            period_end = parse_time(subscription.get("currentPeriodEnd"))
+            if period_end > now:
+                entry["resetsAt"] = period_end
+            return entry
+    if monthly is not None:
+        return {"kind": "balance", "remaining": monthly}
+    return None
+
+
+def parse_commandcode(credits_payload, subscriptions_payload, now=None):
+    """解析 credits / subscriptions 响应。窗口或月度都不可用时抛错，不编造 0%。"""
+    credits = _commandcode_unwrap(credits_payload)
+    if not isinstance(credits, dict):
+        raise RuntimeError("接口返回异常")
+    now_value = time.time() if now is None else float(now)
+    limits = credits.get("windowLimits")
+    if not isinstance(limits, dict):
+        limits = {}
+    parsed = {"fiveHour": None, "weekly": None}
+    for key, _label in COMMANDCODE_WINDOWS:
+        parsed[key] = _parse_commandcode_window(limits.get(key), now_value)
+    subscription = _commandcode_subscription(subscriptions_payload)
+    monthly = _parse_commandcode_monthly(credits, subscription, now_value)
+    if monthly is None and not any(
+            parsed.get(key) for key, _label in COMMANDCODE_WINDOWS):
+        raise RuntimeError("没有可展示的额度")
+    parsed["monthly"] = monthly
+    parsed["error"] = None
+    return parsed
+
+
+def commandcode_service_name(cfg):
+    section = cfg.get("commandcode") if isinstance(cfg, dict) else None
+    name = section.get("keychainService") if isinstance(section, dict) else None
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return COMMANDCODE_KEYCHAIN_SERVICE
+
+
+def read_commandcode_key(service):
+    key = normalize_token(read_keychain_secret(service))
+    if not key:
+        raise CredentialError("密钥为空")
+    return key
+
+
+def _commandcode_get(url, key):
+    headers = {
+        "Authorization": "Bearer " + key,
+        "Accept": "application/json",
+        # 默认 Python-urllib UA 会被 Cloudflare 403，必须固定为应用 UA。
+        "User-Agent": COMMANDCODE_USER_AGENT,
+    }
+    try:
+        return http_json(url, headers=headers)
+    except HttpStatusError as exc:
+        if exc.status in (401, 403):
+            raise CredentialError(
+                "Command Code 密钥无效或已失效（HTTP %d）" % exc.status,
+                status=exc.status)
+        raise
+    except ValueError:
+        raise RuntimeError("Command Code 接口返回格式异常")
+
+
+def fetch_commandcode_usage(key, request=None, now=None):
+    request = request or _commandcode_get
+    credits = request(COMMANDCODE_CREDITS_URL, key)
+    subscriptions = request(COMMANDCODE_SUBSCRIPTIONS_URL, key)
+    parsed = parse_commandcode(credits, subscriptions, now=now)
+    parsed["ts"] = time.time()
+    parsed["error"] = None
+    parsed["credId"] = cred_id(key)
+    return parsed
+
+
+def fetch_commandcode(service):
+    key = read_commandcode_key(service)
+    return fetch_commandcode_usage(key)
+
+
+def format_credits(value):
+    number = _finite_number(value)
+    if number is None:
+        return "--"
+    if number == 0:
+        return "0"
+    text = ("%.6f" % number).rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def commandcode_summary(parsed):
+    parts = []
+    if parsed.get("fiveHour"):
+        parts.append("5小时 %.1f%%" % parsed["fiveHour"]["pct"])
+    if parsed.get("weekly"):
+        parts.append("周额度 %.1f%%" % parsed["weekly"]["pct"])
+    monthly = parsed.get("monthly")
+    if isinstance(monthly, dict):
+        if monthly.get("kind") == "percent":
+            parts.append("月度额度 %.1f%%" % monthly["pct"])
+        elif monthly.get("kind") == "balance":
+            parts.append("月度余额 %s" % format_credits(monthly.get("remaining")))
+    return " · ".join(parts) if parts else "已连通，但没有额度数据"
+
+
+def verify_commandcode_key(raw, request=None):
+    """校验待配置的 API Key。只验证，不写 Keychain，不在返回值里回显密钥。"""
+    key = normalize_token(raw)
+    if not key:
+        return {"ok": False, "error": "没有读到内容，请粘贴 API Key"}
+    try:
+        parsed = fetch_commandcode_usage(key, request=request)
+    except (CredentialError, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception:
+        return {"ok": False, "error": "验证失败，请检查网络后重试"}
+    return {"ok": True, "summary": commandcode_summary(parsed)}
+
+
+def commandcode_active_window(window, now=None):
+    if not isinstance(window, dict):
+        return None
+    pct = _finite_number(window.get("pct"))
+    if pct is None or pct < 0:
+        return None
+    now_value = time.time() if now is None else float(now)
+    reset = _finite_number(window.get("resetsAt"))
+    if reset is not None and reset > 0 and reset > now_value:
+        return {
+            "pct": min(pct, 100.0),
+            "resetsAt": reset,
+            "exceeded": window.get("exceeded") is True or pct >= 100.0,
+        }
+    # 没有活跃重置窗口时，只有真实 0% 的空闲窗口可展示（无重置时间行）；
+    # used>0 的过期旧值仍隐藏。
+    used = _finite_number(window.get("used"))
+    if pct == 0.0 and used == 0.0:
+        return {"pct": 0.0, "exceeded": False}
+    return None
+
+
+def commandcode_active_windows(data, now=None):
+    if not isinstance(data, dict) or data.get("error"):
+        return []
+    now_value = time.time() if now is None else float(now)
+    rows = []
+    for key, label in COMMANDCODE_WINDOWS:
+        window = commandcode_active_window(data.get(key), now_value)
+        if window is not None:
+            rows.append((key, label, window))
+    return rows
+
+
+def commandcode_trend_suppressed(window):
+    """超限但未满 100% 的窗口跳过趋势预测；满 100% 保留「额度已用尽」语义。"""
+    if not isinstance(window, dict) or window.get("exceeded") is not True:
+        return False
+    pct = _finite_number(window.get("pct"))
+    return pct is not None and pct < 100.0
 
 
 def normalize_source_order(raw):
@@ -940,6 +1234,8 @@ def _column_source_id(column):
         return "cursor"
     if label == "DeepSeek":
         return "deepseek"
+    if label in ("CommandCode", "Command Code"):
+        return "commandcode"
     return None
 
 
@@ -1407,7 +1703,7 @@ def text_width(s, size):
 # --------------------------------------------------------------------------
 
 HISTORY_VERSION = 1
-HISTORY_SOURCES = ("codex", "claude", "agy", "cursor", "deepseek")
+HISTORY_SOURCES = ("codex", "claude", "agy", "cursor", "deepseek", "commandcode")
 # 每个数据源单独一个文件；按系列存当前计费窗口的点。
 # 容量与过期都在每次写入时清理：每个系列最多保留最近 240 点，最多 32 个系列，
 # 超过 7 天的点丢弃。读取展示时也按同样的上限过滤。
@@ -1720,6 +2016,16 @@ def collect_history_metrics(source, data, now=None):
         if isinstance(currency, str) and currency.strip():
             metric["currency"] = currency.strip().upper()
         out["balance"] = metric
+    elif source == "commandcode":
+        # 只记录 5 小时 / 每周窗口；月度额度和回退余额不进入本地趋势。
+        for key, _label in COMMANDCODE_WINDOWS:
+            window = commandcode_active_window(data.get(key), ts)
+            if window is None:
+                continue
+            reset = _normalize_history_reset(window.get("resetsAt"))
+            if reset <= 0 or reset <= ts:
+                continue
+            out[key] = _percent_metric(window["pct"], reset)
     return out
 
 
@@ -1733,7 +2039,8 @@ def record_histories(cfg, fetched, now, history_dir=None):
         if not isinstance(data, dict):
             continue
         try:
-            menu, detail = source_places(cfg, source, default=(source != "agy"))
+            menu, detail = source_places(
+                cfg, source, default=(source not in ("agy", "commandcode")))
             if not (menu or detail):
                 continue
             metrics = collect_history_metrics(source, data, now)
@@ -1907,7 +2214,8 @@ def build_trends(cfg, data_by_source, now, history_dir=None):
         if not isinstance(data, dict) or data.get("error"):
             continue
         try:
-            menu, detail = source_places(cfg, source, default=(source != "agy"))
+            menu, detail = source_places(
+                cfg, source, default=(source not in ("agy", "commandcode")))
             if not detail:
                 continue
             metrics = collect_history_metrics(source, data, now)
@@ -1917,6 +2225,10 @@ def build_trends(cfg, data_by_source, now, history_dir=None):
             series_map = doc.get("series") if isinstance(doc.get("series"), dict) else {}
             summaries = {}
             for key, metric in metrics.items():
+                if (source == "commandcode"
+                        and commandcode_trend_suppressed(data.get(key))):
+                    # 官方 marked 超限时速度预测会与危险色矛盾，直接跳过该窗口。
+                    continue
                 series = series_map.get(key)
                 if not isinstance(series, dict) or series.get("kind") != metric.get("kind"):
                     continue
@@ -2314,7 +2626,7 @@ def short_reason(text):
     text = (text or "").strip()
     # 去掉数据源名字：避免「Cursor 不可用 · 未配置 Cursor token」这种重复
     text = text.replace("Cursor ", "").replace("DeepSeek ", "").replace("Claude ", "")
-    text = text.replace("Antigravity ", "")
+    text = text.replace("Antigravity ", "").replace("Command Code ", "")
     for sep in ("（", "(", "：", "，"):
         if sep in text:
             text = text.split(sep)[0]
@@ -2346,15 +2658,18 @@ def credential_status_entry(service, has_cred=None, err=None, data=None,
 def build_credential_states(cfg, cursor=None, cursor_err=None,
                             deepseek=None, deepseek_err=None,
                             claude=None, claude_err=None,
-                            cred_ids=None, state=None):
+                            cred_ids=None, state=None,
+                            commandcode=None, commandcode_err=None):
     """按数据源输出显式凭据状态，与是否勾选「详情」无关。"""
     cred_ids = cred_ids or {}
     ds_service = cfg["deepseek"]["keychainService"]
     cl_service = claude_service_name(cfg)
+    cc_service = commandcode_service_name(cfg)
     specs = (
         ("claude", cl_service, claude_err, claude),
         ("cursor", CURSOR_TOKEN_SERVICE, cursor_err, cursor),
         ("deepseek", ds_service, deepseek_err, deepseek),
+        ("commandcode", cc_service, commandcode_err, commandcode),
     )
     out = {}
     for key, service, err, data in specs:
@@ -2377,7 +2692,9 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                   codex, codex_err, codex_stale,
                   claude=None, claude_err=None, claude_stale=False,
                   agy=None, agy_err=None, agy_stale=False,
-                  credentials=None, trends=None):
+                  credentials=None, trends=None,
+                  commandcode=None, commandcode_err=None,
+                  commandcode_stale=False):
     """结构化输出：菜单栏多列、下拉菜单结构，均由原生 App 按本格式渲染。"""
     warn = float(cfg["thresholds"]["warn"])
     danger = float(cfg["thresholds"]["danger"])
@@ -2389,6 +2706,11 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
     deepseek_menu, deepseek_detail = source_places(cfg, "deepseek")
     claude_menu, claude_detail = source_places(cfg, "claude")
     agy_menu, agy_detail = source_places(cfg, "agy", default=False)
+    commandcode_menu, commandcode_detail = source_places(
+        cfg, "commandcode", default=False)
+    commandcode_windows = commandcode_active_windows(commandcode)
+    commandcode_error = commandcode_err or (
+        commandcode.get("error") if isinstance(commandcode, dict) else None)
 
     # ---------- 菜单栏多行标题 ----------
     columns = []
@@ -2485,6 +2807,30 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             "color": COLOR["danger"],
         })
 
+    if commandcode_menu and commandcode and not commandcode_error:
+        if commandcode_windows:
+            pcts = [window["pct"] for _key, _label, window in commandcode_windows]
+            tone = "danger" if any(
+                window["exceeded"] for _key, _label, window in commandcode_windows
+            ) else level(max(pcts), warn, danger)
+            columns.append({
+                "label": "CommandCode",
+                "value": claude_column_value(pcts),
+                "color": COLOR[tone],
+            })
+        else:
+            columns.append({
+                "label": "CommandCode",
+                "value": "--",
+                "color": COLOR["danger"],
+            })
+    elif commandcode_menu and commandcode_error:
+        columns.append({
+            "label": "CommandCode",
+            "value": "--",
+            "color": COLOR["danger"],
+        })
+
     order = source_order(cfg)
     columns = _reorder_columns(columns, order)
 
@@ -2546,8 +2892,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             }],
         }
 
-    def metric_row(label, pct):
-        tone_name = level(pct, warn, danger)
+    def metric_row(label, pct, forced_tone=None):
+        tone_name = forced_tone or level(pct, warn, danger)
         entry = {
             "kind": "item",
             "style": "metric",
@@ -2565,6 +2911,23 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         }
         entry.update(meter_fields(pct))
         return entry
+
+    def balance_row(label, value_text):
+        """月度余额回退：只显示一行数值，不挂进度、百分比、阈值或趋势。"""
+        return {
+            "kind": "item",
+            "style": "metric",
+            "tabs": [LABEL_TAB],
+            "tabsRight": [PERCENT_RIGHT],
+            "segments": [
+                {"text": "\t%s" % label, "tone": "label"},
+                {
+                    "text": "\t%s" % value_text,
+                    "tone": "label",
+                    "tabular": True,
+                },
+            ],
+        }
 
     def titled_meter(name, pct):
         tone_name = level(pct, warn, danger)
@@ -2587,6 +2950,12 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
 
     def note(title, tone="secondary"):
         return item(title, tone=tone, style="note", size=12, tabs=[LABEL_TAB])
+
+    def reset_time_row(resets_at, label="重置时间"):
+        return note("\t%s  %s · %s" % (
+            label,
+            fmt_clock(resets_at),
+            countdown(resets_at * 1000, with_minutes=False)))
 
     def trend_row(source, key, tone="ok"):
         if not isinstance(trends, dict):
@@ -2867,6 +3236,73 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
                                  href="https://platform.deepseek.com/top_up",
                                  tabs=[LABEL_TAB]))
 
+    menu = detail_blocks["commandcode"]
+    if commandcode_detail:
+        if commandcode_error:
+            menu.append(separator())
+            short = short_reason(commandcode_error)
+            if "未配置" in commandcode_error or "密钥为空" in commandcode_error:
+                # 未配置时用中性空态，不把“还没填 Key”渲染成故障。
+                menu.append({
+                    "kind": "item",
+                    "style": "title",
+                    "segments": [
+                        {"text": "Command Code", "tone": "title", "emphasis": "semibold"},
+                        {"text": " · " + short, "tone": "secondary"},
+                    ],
+                })
+            else:
+                menu.extend(empty_rows(
+                    "Command Code 不可用", commandcode_error))
+            menu.append(item("去设置…", action="open-settings", source="commandcode"))
+        elif not isinstance(commandcode, dict):
+            menu.append(separator())
+            menu.extend(empty_rows(
+                "Command Code 不可用", "读取失败", source="commandcode"))
+        else:
+            monthly = commandcode.get("monthly")
+            monthly_row = None
+            if isinstance(monthly, dict):
+                if monthly.get("kind") == "percent":
+                    pct = _finite_number(monthly.get("pct"))
+                    if pct is not None:
+                        pct = min(max(pct, 0.0), 100.0)
+                        tone = "danger" if (
+                            monthly.get("exceeded") is True or pct >= 100.0
+                        ) else level(pct, warn, danger)
+                        monthly_row = metric_row("月度额度", pct, forced_tone=tone)
+                elif monthly.get("kind") == "balance":
+                    remaining = _finite_number(monthly.get("remaining"))
+                    if remaining is not None:
+                        monthly_row = balance_row(
+                            "月度余额", format_credits(remaining))
+            if not commandcode_windows and monthly_row is None:
+                menu.append(separator())
+                menu.extend(empty_rows(
+                    "Command Code 不可用", "没有可展示的额度",
+                    source="commandcode"))
+            else:
+                menu.append(separator())
+                menu.append(section_title("Command Code"))
+                for key, label, window in commandcode_windows:
+                    pct = window["pct"]
+                    tone = "danger" if window["exceeded"] else level(pct, warn, danger)
+                    menu.append(metric_row(label, pct, forced_tone=tone))
+                    reset = _finite_number(window.get("resetsAt"))
+                    if reset is not None and reset > 0:
+                        menu.append(reset_time_row(reset))
+                    if not commandcode_trend_suppressed(window):
+                        row = trend_row("commandcode", key, tone)
+                        if row:
+                            menu.append(row)
+                if monthly_row is not None:
+                    menu.append(monthly_row)
+                    if isinstance(monthly, dict) and monthly.get("kind") == "percent":
+                        monthly_reset = _finite_number(monthly.get("resetsAt"))
+                        if monthly_reset is not None and monthly_reset > time.time():
+                            menu.append(reset_time_row(
+                                monthly_reset, label="月结时间"))
+
     menu = []
     for key in order:
         menu.extend(detail_blocks[key])
@@ -2876,7 +3312,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         or (deepseek_menu or deepseek_detail) and deepseek_stale
         or (codex_menu or codex_detail) and codex_stale
         or (claude_menu or claude_detail) and claude_stale
-        or (agy_menu or agy_detail) and agy_stale)
+        or (agy_menu or agy_detail) and agy_stale
+        or (commandcode_menu or commandcode_detail) and commandcode_stale)
     if stale:
         menu.append(item("数据为缓存值（刷新失败）", tone="warn", style="note", size=12))
     # 刷新与上次更新时间合并为页脚一行：整行可点击触发刷新。
@@ -2890,7 +3327,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
         shown(deepseek_menu, deepseek_detail, deepseek),
         shown(codex_menu, codex_detail, codex),
         shown(claude_menu, claude_detail, claude),
-        shown(agy_menu, agy_detail, agy))
+        shown(agy_menu, agy_detail, agy),
+        shown(commandcode_menu, commandcode_detail, commandcode))
     if data_ts is None:
         updated_text = "暂无数据"
     else:
@@ -2916,7 +3354,8 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             shown(codex_menu, codex_detail, codex),
             level,
             shown(claude_menu, claude_detail, claude),
-            shown(agy_menu, agy_detail, agy))
+            shown(agy_menu, agy_detail, agy),
+            shown(commandcode_menu, commandcode_detail, commandcode))
     except Exception:
         alert_list = []
 
@@ -2926,6 +3365,7 @@ def build_payload(cfg, cursor, cursor_err, cursor_stale,
             cursor=cursor, cursor_err=cursor_err,
             deepseek=deepseek, deepseek_err=deepseek_err,
             claude=claude, claude_err=claude_err,
+            commandcode=commandcode, commandcode_err=commandcode_err,
         )
 
     return {
@@ -3540,12 +3980,12 @@ def _detail_source_sequence(menu):
 
 def _expect_source_order(expect):
     expect(normalize_source_order(None) == list(SOURCE_ORDER_DEFAULT),
-           "没有顺序时应是默认：ChatGPT、Claude、Antigravity、Cursor、DeepSeek")
+           "没有顺序时应是默认：ChatGPT、Claude、Antigravity、Cursor、DeepSeek、Command Code")
     expect(normalize_source_order(["deepseek", "deepseek", "nope", "codex"])
-           == ["deepseek", "codex", "claude", "agy", "cursor"],
+           == ["deepseek", "codex", "claude", "agy", "cursor", "commandcode"],
            "非法和重复 id 应丢掉，缺的补在后面")
     expect(usage_panel_order({"display": {"sourceOrder": ["cursor", "agy", "codex"]}})
-           == ["cursor", "codex", "claude", "deepseek"],
+           == ["cursor", "codex", "claude", "deepseek", "commandcode"],
            "用量面板不应出现 Antigravity")
 
     future = int(time.time()) + 3600
@@ -3585,7 +4025,7 @@ def _expect_source_order(expect):
     expect(custom_columns == ["DeepSeek", "Cursor", "ChatGPT", "Claude", "Antigravity"],
            "自定义菜单栏顺序不对：%s" % custom_columns)
     expect(custom_payload.get("sourceOrder")
-           == ["deepseek", "cursor", "codex", "claude", "agy"],
+           == ["deepseek", "cursor", "codex", "claude", "agy", "commandcode"],
            "自定义顺序应补全缺失项：%s" % custom_payload.get("sourceOrder"))
     expect(_detail_source_sequence(custom_payload["menu"])
            == ["deepseek", "cursor", "codex", "claude", "agy"],
@@ -4720,6 +5160,933 @@ def _expect_trend_display(expect):
         shutil.rmtree(tmp)
 
 
+def _expect_commandcode(expect):
+    """Command Code 合成 fixture 自测：解析、口径、渲染、趋势、通知与请求纪律。"""
+    import shutil
+    import tempfile
+
+    cfg_default = normalize_config({})
+    expect(cfg_default["commandcode"] == {
+        "enabled": False, "menu": False, "detail": False,
+        "keychainService": COMMANDCODE_KEYCHAIN_SERVICE,
+    }, "Command Code 默认配置不对：%r" % (cfg_default.get("commandcode"),))
+    expect(cfg_default["display"]["sourceOrder"][-1] == "commandcode",
+           "默认 sourceOrder 末尾应追加 commandcode")
+    old_cfg = normalize_config({
+        "display": {"sourceOrder": ["deepseek", "cursor", "codex", "claude", "agy"]},
+        "cursor": {"enabled": True},
+    })
+    expect(old_cfg["display"]["sourceOrder"]
+           == ["deepseek", "cursor", "codex", "claude", "agy", "commandcode"],
+           "旧配置顺序应补上 commandcode：%r" % (old_cfg["display"]["sourceOrder"],))
+    expect(source_places(old_cfg, "commandcode", default=False) == (False, False),
+           "旧配置缺 commandcode 时应默认关闭")
+    expect(clamp_fetch_cache_seconds(10) == 60
+           and normalize_config({"display": {"cacheSeconds": {"fetch": 5}}})
+           ["display"]["cacheSeconds"]["fetch"] == 60
+           and normalize_config({})["display"]["cacheSeconds"]["fetch"] == 300,
+           "Command Code 也使用 fetch 档缓存，下限 60 秒、默认 300 秒")
+
+    now = time.time()
+    future = int(now + 7200)
+    period_start_ts = int(now - 86400)
+    period_end_ts = int(now + 20 * 86400)
+    credits_fixture = {
+        "credits": {
+            "monthlyCredits": 8.3308,
+            "purchasedCredits": 0,
+            "freeCredits": 0,
+        },
+        "windowLimits": {
+            "fiveHour": {"used": 12, "cap": 100, "exceeded": False,
+                         "resetAt": future * 1000},
+            "weekly": {"used": 34, "cap": 100, "exceeded": False,
+                       "resetAt": (future + 3600) * 1000},
+        },
+    }
+    subs_fixture = {
+        "success": True,
+        "data": {
+            "status": "active",
+            "planId": "individual-go-v1",
+            "currentPeriodStart": datetime.fromtimestamp(
+                period_start_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "currentPeriodEnd": datetime.fromtimestamp(
+                period_end_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "cancelAtPeriodEnd": False,
+            "cancelAt": None,
+            "canceledAt": None,
+        },
+    }
+    expected_monthly = (10.0 - 8.3308) / 10.0 * 100.0
+    parsed = parse_commandcode(credits_fixture, subs_fixture, now=now)
+    expect(parsed["fiveHour"]["pct"] == 12.0 and parsed["weekly"]["pct"] == 34.0,
+           "5 小时 / 周百分比不对：%r" % (parsed,))
+    expect(parsed["fiveHour"]["resetsAt"] == future,
+           "resetAt 毫秒应换算为秒：%r" % (parsed["fiveHour"],))
+    expect(parsed["monthly"].get("kind") == "percent"
+           and abs(parsed["monthly"].get("pct", -1) - expected_monthly) < 1e-6
+           and parsed["monthly"].get("exceeded") is False
+           and parsed["monthly"].get("planId") == "individual-go-v1"
+           and abs(parsed["monthly"].get("resetsAt", 0) - period_end_ts) < 0.01,
+           "真实结构/individual-go-v1 月度百分比或 ISO-8601 月结时间不对：%r" % (
+               parsed.get("monthly"),))
+
+    # 滚动窗口重置后、下次使用前接口返回 used=0、resetAt=0：5 小时与周
+    # 都应显示有效 0.0%，只是不带重置时间；另一个窗口和月度不受影响。
+    idle_credits = {
+        "credits": {"monthlyCredits": 8.3308254103,
+                    "purchasedCredits": 0, "freeCredits": 0},
+        "windowLimits": {
+            "fiveHour": {"used": 0, "cap": 3, "exceeded": False, "resetAt": 0},
+            "weekly": {"used": 1.6691745897, "cap": 6, "exceeded": False,
+                       "resetAt": (future + 3600) * 1000},
+        },
+    }
+    idle_parsed = parse_commandcode(idle_credits, subs_fixture, now=now)
+    expect(idle_parsed["fiveHour"] is not None
+           and idle_parsed["fiveHour"]["pct"] == 0.0
+           and "resetsAt" not in idle_parsed["fiveHour"]
+           and idle_parsed["fiveHour"]["exceeded"] is False,
+           "used=0 且 resetAt=0 的 5 小时窗口应显示 0%% 且无重置时间：%r"
+           % (idle_parsed.get("fiveHour"),))
+    expect(abs(idle_parsed["weekly"]["pct"] - 1.6691745897 / 6 * 100) < 1e-6
+           and idle_parsed["weekly"]["resetsAt"] == future + 3600,
+           "周额度不应受 5 小时空闲窗口影响：%r" % (idle_parsed.get("weekly"),))
+    expected_idle_monthly = (10.0 - 8.3308254103) / 10.0 * 100.0
+    expect(idle_parsed["monthly"]["kind"] == "percent"
+           and abs(idle_parsed["monthly"]["pct"] - expected_idle_monthly) < 1e-6
+           and abs(idle_parsed["monthly"]["resetsAt"] - period_end_ts) < 0.01,
+           "月度不应受 5 小时空闲窗口影响：%r" % (idle_parsed.get("monthly"),))
+    expect(commandcode_active_window(
+        {"pct": 0.0, "used": 10, "resetsAt": 0}, now=now) is None,
+        "used>0 的过期窗口即使 pct 被改成 0 也不能展示旧值")
+    expect(commandcode_active_window(
+        {"pct": 0.0, "resetsAt": 0}, now=now) is None,
+        "缺少 used 的窗口不能当作空闲 0% 展示")
+    for reset_value in (0, None, "missing", (int(now) - 60) * 1000):
+        no_reset_zero = parse_commandcode({
+            "credits": {"monthlyCredits": 8.3308,
+                        "purchasedCredits": 0, "freeCredits": 0},
+            "windowLimits": {
+                "fiveHour": {"used": 0, "cap": 3,
+                             "resetAt": reset_value},
+                "weekly": {"used": 0, "cap": 6,
+                           "resetAt": reset_value},
+            },
+        }, subs_fixture, now=now)
+        for key in ("fiveHour", "weekly"):
+            window = no_reset_zero.get(key)
+            expect(window is not None
+                   and window["pct"] == 0.0
+                   and "resetsAt" not in window
+                   and window["exceeded"] is False,
+                   "%s: used=0 且 resetAt 缺失/0/过期时应显示 0%% 且无重置时间：%r / %r"
+                   % (key, reset_value, window))
+        no_reset_windows = commandcode_active_windows(no_reset_zero, now=now)
+        expect([key for key, _label, _window in no_reset_windows]
+               == ["fiveHour", "weekly"]
+               and all("resetsAt" not in w and w["pct"] == 0.0
+                       for _key, _label, w in no_reset_windows),
+               "两个空闲窗口都应进入活动窗口列表且不带重置时间：%r / %r"
+               % (reset_value, no_reset_windows))
+    both_idle_parsed = parse_commandcode({
+        "credits": {"monthlyCredits": 8.3308254103,
+                    "purchasedCredits": 0, "freeCredits": 0},
+        "windowLimits": {
+            "fiveHour": {"used": 0, "cap": 3, "exceeded": False, "resetAt": 0},
+            "weekly": {"used": 0, "cap": 6, "exceeded": False, "resetAt": 0},
+        },
+    }, subs_fixture, now=now)
+    both_idle_windows = commandcode_active_windows(both_idle_parsed, now=now)
+    expect([key for key, _label, _window in both_idle_windows]
+           == ["fiveHour", "weekly"]
+           and all(w["pct"] == 0.0 and "resetsAt" not in w
+                   for _key, _label, w in both_idle_windows),
+           "5 小时与周同时空闲时应都展示 0%% 且无重置时间：%r"
+           % (both_idle_windows,))
+    expect(collect_history_metrics("commandcode", both_idle_parsed, now) == {},
+           "无重置时间的空闲窗口不应写入历史趋势")
+    idle_windows = commandcode_active_windows(idle_parsed, now=now)
+    expect([key for key, _label, _window in idle_windows]
+           == ["fiveHour", "weekly"]
+           and "resetsAt" not in idle_windows[0][2]
+           and idle_windows[0][2]["pct"] == 0.0,
+           "空闲 5 小时窗口应进入活动窗口列表但不带重置时间：%r" % (idle_windows,))
+
+    # Studio 公式：plan cap 与当前 monthly 取较大值作池，购入/赠送都计入。
+    studio = parse_commandcode({
+        "monthlyCredits": 58.8, "purchasedCredits": 1.2, "freeCredits": 0,
+        "windowLimits": {},
+    }, {
+        "planId": "individual-goat", "status": "active",
+        "currentPeriodEnd": (now + 86400) * 1000,
+    }, now=now)
+    expect(studio["monthly"]["kind"] == "percent"
+           and abs(studio["monthly"]["pct"] - (1 - 60.0 / 71.2) * 100) < 1e-6
+           and abs(studio["monthly"].get("resetsAt", 0) - (now + 86400)) < 0.01,
+           "购入 credits 应同时计入上限和剩余，active 应带月结时间：%r" % (
+               studio["monthly"],))
+    over_plan = parse_commandcode({
+        "monthlyCredits": 12, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }, {"planId": "individual-go", "status": "active"}, now=now)
+    expect(over_plan["monthly"]["kind"] == "percent"
+           and over_plan["monthly"]["pct"] == 0.0
+           and "resetsAt" not in over_plan["monthly"],
+           "monthlyCredits 高于套餐上限时池子应取较大值，缺 currentPeriodEnd 不显示月结时间：%r"
+           % (over_plan["monthly"],))
+    no_plan = parse_commandcode({
+        "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }, {"planId": "individual-unknown", "status": "active",
+        "currentPeriodEnd": (now + 86400) * 1000}, now=now)
+    expect(no_plan["monthly"] == {"kind": "balance", "remaining": 7.5},
+           "未知套餐应回退月度余额：%r" % (no_plan.get("monthly"),))
+    inactive = parse_commandcode({
+        "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }, {"planId": "individual-go", "status": "canceled",
+        "currentPeriodEnd": (now + 86400) * 1000}, now=now)
+    expect(inactive["monthly"] == {"kind": "balance", "remaining": 7.5},
+           "非 active 订阅应回退月度余额且不带月结时间：%r" % (inactive["monthly"],))
+    missing_sub = parse_commandcode({
+        "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }, {}, now=now)
+    expect(missing_sub["monthly"] == {"kind": "balance", "remaining": 7.5},
+           "订阅缺失应回退月度余额：%r" % (missing_sub["monthly"],))
+    missing_purchased = parse_commandcode({
+        "monthlyCredits": 7.5, "freeCredits": 0, "windowLimits": {},
+    }, {"planId": "individual-go", "status": "active",
+        "currentPeriodEnd": (now + 86400) * 1000}, now=now)
+    expect(missing_purchased["monthly"]["kind"] == "balance"
+           and "resetsAt" not in missing_purchased["monthly"],
+           "字段缺失应回退月度余额而不是编造：%r" % (missing_purchased["monthly"],))
+
+    # currentPeriodEnd 无法解析、已过期或等于 now 时不生成月度月结时间，
+    # 但仍按 active + 套餐表展示 Form A 百分比。
+    base_monthly = {
+        "monthlyCredits": 5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }
+    for end_value in ("not-a-date", "0", (int(now) - 60) * 1000):
+        no_reset = parse_commandcode(
+            base_monthly,
+            {"planId": "individual-go", "status": "active",
+             "currentPeriodEnd": end_value},
+            now=now)
+        expect(no_reset["monthly"]["kind"] == "percent"
+               and "resetsAt" not in no_reset["monthly"],
+               "无法解析/已过期 currentPeriodEnd 不应显示月结时间：%r"
+               % (no_reset["monthly"],))
+    exact_now = int(now)
+    equal_reset = parse_commandcode(
+        base_monthly,
+        {"planId": "individual-go", "status": "active",
+         "currentPeriodEnd": exact_now * 1000},
+        now=exact_now)
+    expect(equal_reset["monthly"]["kind"] == "percent"
+           and "resetsAt" not in equal_reset["monthly"],
+           "currentPeriodEnd 等于 now 不应显示月结时间：%r"
+           % (equal_reset["monthly"],))
+
+    # ISO-8601 常见形式：无毫秒 Z、时区偏移；过期/非法同样不显示月结时间。
+    iso_end_ts = int(now) + 24 * 3600
+    iso_no_ms = datetime.fromtimestamp(
+        iso_end_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_offset = datetime.fromtimestamp(
+        iso_end_ts + 8 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    for iso_value in (iso_no_ms, iso_offset):
+        iso_future = parse_commandcode(
+            base_monthly,
+            {"planId": "individual-go-v1", "status": "active",
+             "currentPeriodEnd": iso_value},
+            now=now)
+        expect(iso_future["monthly"]["kind"] == "percent"
+               and abs(iso_future["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
+               "ISO-8601 currentPeriodEnd 应解析为未来月结时间：%r / %r"
+               % (iso_value, iso_future["monthly"]))
+    iso_expired = datetime.fromtimestamp(
+        int(now) - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    for iso_value in (iso_expired, "2027-13-40T99:99:99Z"):
+        iso_bad = parse_commandcode(
+            base_monthly,
+            {"planId": "individual-go-v1", "status": "active",
+             "currentPeriodEnd": iso_value},
+            now=now)
+        expect(iso_bad["monthly"]["kind"] == "percent"
+               and "resetsAt" not in iso_bad["monthly"],
+               "过期/非法 ISO currentPeriodEnd 不应显示月结时间：%r / %r"
+               % (iso_value, iso_bad["monthly"]))
+
+    # 取消相关字段存在时不改变当前规则：仍按 active + 有效未来 currentPeriodEnd 展示月结时间。
+    cancel_fields = parse_commandcode(
+        base_monthly,
+        {"planId": "individual-go-v1", "status": "active",
+         "currentPeriodEnd": iso_no_ms,
+         "cancelAtPeriodEnd": False,
+         "cancelAt": "2099-01-01T00:00:00.000Z",
+         "canceledAt": "2020-01-01T00:00:00.000Z"},
+        now=now)
+    expect(cancel_fields["monthly"]["kind"] == "percent"
+           and abs(cancel_fields["monthly"].get("resetsAt", 0) - iso_end_ts) < 0.01,
+           "取消相关字段不应隐藏 active + 未来 currentPeriodEnd 月结时间：%r"
+           % (cancel_fields["monthly"],))
+    no_monthly = parse_commandcode({
+        "windowLimits": {"fiveHour": {"used": 1, "cap": 2, "resetAt": future * 1000}},
+    }, {}, now=now)
+    expect(no_monthly["monthly"] is None and "weekly" in no_monthly
+           and no_monthly["weekly"] is None,
+           "月度字段缺失时应省略月度项：%r" % (no_monthly,))
+    for bad_credits, bad_subs in (
+            ({}, {}),
+            ({"windowLimits": {}}, {"planId": "individual-go", "status": "active"}),
+            ([], {})):
+        try:
+            parse_commandcode(bad_credits, bad_subs, now=now)
+            expect(False, "全部数据缺失应解析失败：%r" % (bad_credits,))
+        except RuntimeError:
+            pass
+
+    # 窗口封顶、exceeded、过期/0/缺失 resetAt、cap<=0 都按规则处理。
+    windows = parse_commandcode({
+        "monthlyCredits": 5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {
+            "fiveHour": {"used": 120, "cap": 100, "exceeded": False,
+                         "resetAt": future * 1000},
+            "weekly": {"used": 40, "cap": 100, "exceeded": True,
+                       "resetAt": future * 1000},
+        },
+    }, {"planId": "individual-go", "status": "active"}, now=now)
+    expect(windows["fiveHour"]["pct"] == 100.0 and windows["fiveHour"]["exceeded"] is True
+           and windows["weekly"]["pct"] == 40.0 and windows["weekly"]["exceeded"] is True,
+           "超过 100 应封顶 100，exceeded 或 used>=cap 应标记超限：%r" % (
+               (windows["fiveHour"], windows["weekly"]),))
+    expired = parse_commandcode({
+        "monthlyCredits": 5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {
+            "fiveHour": {"used": 10, "cap": 100, "resetAt": (int(now) - 10) * 1000},
+            "weekly": {"used": 10, "cap": 100, "resetAt": 0},
+        },
+    }, {}, now=now)
+    expect(expired["fiveHour"] is None and expired["weekly"] is None,
+           "resetAt 过期或为 0 且 used>0 的旧值窗口应隐藏：%r" % (expired,))
+    bad_windows = parse_commandcode({
+        "monthlyCredits": 5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {
+            "fiveHour": {"used": 10, "cap": 0, "resetAt": future * 1000},
+            "weekly": {"used": 10, "resetAt": future * 1000},
+        },
+    }, {}, now=now)
+    expect(bad_windows["fiveHour"] is None and bad_windows["weekly"] is None,
+           "cap<=0 或字段缺失应隐藏窗口：%r" % (bad_windows,))
+
+    # 错误映射、请求范围与密钥不回显。
+    original_http_json = globals()["http_json"]
+    http_calls = []
+    try:
+        def fake_http_json(url, method="GET", headers=None, payload=None, timeout=12):
+            http_calls.append((url, method, dict(headers or {}), payload))
+            if url == COMMANDCODE_CREDITS_URL:
+                return credits_fixture
+            if url == COMMANDCODE_SUBSCRIPTIONS_URL:
+                return subs_fixture
+            raise AssertionError("unexpected URL: " + url)
+
+        globals()["http_json"] = fake_http_json
+        fetched_cc = fetch_commandcode_usage("cc-secret-key-value")
+        expect([call[0] for call in http_calls]
+               == [COMMANDCODE_CREDITS_URL, COMMANDCODE_SUBSCRIPTIONS_URL],
+               "只应 GET credits 和 subscriptions：%r" % ([c[0] for c in http_calls],))
+        expect(all(call[1] == "GET" and call[2].get("Authorization")
+                   == "Bearer cc-secret-key-value" and call[3] is None
+                   for call in http_calls),
+               "必须是只读 GET 且带 Bearer：%r" % (http_calls,))
+        expect(all(call[2].get("User-Agent") == COMMANDCODE_USER_AGENT
+                   and not str(call[2].get("User-Agent", "")).startswith("Python-urllib/")
+                   and "cc-secret-key-value" not in str(call[2].get("User-Agent", ""))
+                   for call in http_calls),
+               "Command Code 所有请求必须带固定自定义 User-Agent 且不泄露 Key：%r"
+               % ([call[2].get("User-Agent") for call in http_calls],))
+        expect("cc-secret-key-value" not in json.dumps(fetched_cc),
+               "取数结果不能包含密钥明文")
+
+        for status in (401, 403):
+            def raise_status(url, key, _status=status):
+                raise HttpStatusError(_status)
+            globals()["http_json"] = lambda *args, **kwargs: (_ for _ in ()).throw(
+                HttpStatusError(status))
+            try:
+                _commandcode_get(COMMANDCODE_CREDITS_URL, "cc-secret-key-value")
+                expect(False, "Command Code HTTP %d 应抛凭证错误" % status)
+            except CredentialError as exc:
+                expect(exc.status == status and "cc-secret-key-value" not in str(exc),
+                       "HTTP %d 错误状态或脱敏不对：%r" % (status, exc))
+        globals()["http_json"] = lambda *args, **kwargs: (_ for _ in ()).throw(
+            HttpStatusError(429, retry_after="120"))
+        try:
+            _commandcode_get(COMMANDCODE_CREDITS_URL, "cc-secret-key-value")
+            expect(False, "Command Code 429 应抛 HttpStatusError")
+        except HttpStatusError as exc:
+            expect(exc.status == 429 and exc.retry_after == "120",
+                   "429 应保留状态和 Retry-After：%r" % (exc,))
+
+        globals()["http_json"] = fake_http_json
+        verified = verify_commandcode_key("cc-secret-key-value")
+        expect(verified.get("ok") is True and "16.7%" in (verified.get("summary") or "")
+               and "cc-secret-key-value" not in json.dumps(verified),
+               "验证成功摘要不应回显密钥：%r" % (verified,))
+        verified_bad = verify_commandcode_key(
+            "cc-secret-key-value",
+            request=lambda url, key: (_ for _ in ()).throw(
+                CredentialError("Command Code 密钥无效或已失效（HTTP 401）", status=401)))
+        expect(verified_bad.get("ok") is False and "401" in (verified_bad.get("error") or "")
+               and "cc-secret-key-value" not in json.dumps(verified_bad),
+               "验证失败应给出明确错误且不回显密钥：%r" % (verified_bad,))
+        no_input = verify_commandcode_key("   ", request=lambda url, key: expect(False, "空输入不应请求"))
+        expect(no_input.get("ok") is False and "没有读到" in (no_input.get("error") or ""),
+               "空 API Key 应直接拒绝：%r" % (no_input,))
+    finally:
+        globals()["http_json"] = original_http_json
+
+    # 未启用 / 无 Key 不得发任何请求。
+    original_reader = globals()["read_commandcode_key"]
+    network_probe = {"n": 0}
+    http_calls.clear()
+    try:
+        globals()["read_commandcode_key"] = lambda service: (_ for _ in ()).throw(
+            CredentialError("未配置密钥"))
+        try:
+            fetch_commandcode(COMMANDCODE_KEYCHAIN_SERVICE)
+            expect(False, "无 Key 应抛凭证错误")
+        except CredentialError:
+            pass
+        expect(http_calls == [], "无 Key 时不得发出 Command Code 请求")
+    finally:
+        globals()["read_commandcode_key"] = original_reader
+    probe_calls = {"n": 0}
+
+    def probe_fetch():
+        probe_calls["n"] += 1
+        return {"ts": 1}
+
+    resolve_guarded("commandcode", False, probe_fetch, None, False, {},
+                    current_cid=None, now=now)
+    expect(probe_calls["n"] == 0, "未启用时不得调用 Command Code 取数")
+
+    # 401/403 同凭据熔断与 429 退避。
+    cid_a = cred_id("cc-secret-a")
+    guard_state = {}
+    auth_calls = {"n": 0}
+
+    def cc_403():
+        auth_calls["n"] += 1
+        raise CredentialError("Command Code 密钥无效或已失效（HTTP 403）", status=403)
+
+    data, err, stale, drop = resolve_guarded(
+        "commandcode", True, cc_403, {"ts": 1, "credId": cid_a, "fiveHour": {"pct": 10}},
+        False, guard_state, current_cid=cid_a, now=now)
+    expect(auth_calls["n"] == 1 and data is None and drop and not stale
+           and _read_circuit(guard_state, "commandcode")["status"] == 403,
+           "Command Code 403 应丢缓存并熔断")
+    data, err, stale, drop = resolve_guarded(
+        "commandcode", True, cc_403, None, False, guard_state,
+        current_cid=cid_a, now=now + 10)
+    expect(auth_calls["n"] == 1 and "密钥无效" in err,
+           "Command Code 同凭据熔断期应跳过请求")
+    rate_state = {}
+    rate_calls = {"n": 0}
+
+    def cc_429():
+        rate_calls["n"] += 1
+        raise HttpStatusError(429, retry_after="240")
+
+    resolve_guarded(
+        "commandcode", True, cc_429, {"ts": 1, "credId": cid_a}, False,
+        rate_state, current_cid=cid_a, now=now)
+    backoff = _read_backoff(rate_state, "commandcode")
+    expect(rate_calls["n"] == 1 and backoff and backoff["until"] == now + 900.0,
+           "Command Code 429 应按 15 分钟起退避：%r" % (backoff,))
+    resolve_guarded(
+        "commandcode", True, cc_429, {"ts": 1, "credId": cid_a}, False,
+        rate_state, current_cid=cid_a, now=now + 10)
+    expect(rate_calls["n"] == 1, "Command Code 429 退避期内应跳过请求")
+
+    # 详情 / 菜单栏渲染。
+    cfg = deep_merge(DEFAULT_CONFIG, {
+        "cursor": {"enabled": False}, "deepseek": {"enabled": False},
+        "codex": {"enabled": False}, "claude": {"enabled": False},
+        "agy": {"enabled": False},
+        "commandcode": {"enabled": True, "menu": True, "detail": True},
+    })
+    payload = build_payload(cfg, None, None, False, None, None, False,
+                            None, None, False, None, None, False,
+                            None, None, False, commandcode=fetched_cc)
+    cc_cols = [col for col in payload["columns"] if col["label"] == "CommandCode"]
+    expect(len(cc_cols) == 1
+           and cc_cols[0]["value"] == "12%\u200a/\u200a34%"
+           and cc_cols[0]["color"] == COLOR["ok"]
+           and not any(col["label"] == "Command Code" for col in payload["columns"]),
+           "CommandCode 菜单列不对：%r" % (cc_cols,))
+    sections = _menu_sections(payload["menu"])
+    cc_section = next((sec for sec in sections
+                       if sec and any("Command Code" in _menu_text(e) for e in sec)), [])
+    texts = [_menu_text(entry) for entry in cc_section]
+    expect(any("Command Code" in text for text in texts)
+           and "\t5小时额度\t12.0%" in texts
+           and "\t周额度\t34.0%" in texts
+           and texts.index("\t5小时额度\t12.0%") < texts.index("\t周额度\t34.0%")
+           and not any("每周额度" in text for text in texts),
+           "详情顺序或标签不对：%r" % (texts,))
+    expect(sum("重置时间" in text for text in texts) == 2
+           and sum("月结时间" in text for text in texts) == 1
+           and sum("月度额度" in text for text in texts) == 1,
+           "5 小时 / 每周应展示重置时间，active Form A 月度应展示月结时间：%r"
+           % (texts,))
+    monthly_rows = [entry for entry in cc_section if "月度额度" in _menu_text(entry)]
+    monthly_index = next(
+        (i for i, entry in enumerate(cc_section) if "月度额度" in _menu_text(entry)),
+        -1)
+    expect(len(monthly_rows) == 1
+           and abs(float(monthly_rows[0].get("progress", -1)) - expected_monthly) < 1e-6
+           and "16.7%" in _menu_text(monthly_rows[0]),
+           "月度额度 Form A 应显示百分比与进度：%r" % (monthly_rows,))
+    expect(monthly_index >= 0 and monthly_index + 1 < len(cc_section)
+           and _menu_text(cc_section[monthly_index + 1]).startswith("\t月结时间  ")
+           and " · " in _menu_text(cc_section[monthly_index + 1])
+           and cc_section[monthly_index + 1].get("style") == "note"
+           and cc_section[monthly_index + 1].get("size") == 12
+           and all(seg.get("tone") == "secondary"
+                   for seg in cc_section[monthly_index + 1].get("segments") or []),
+           "月度 Form A 月结时间应紧跟月度额度行且格式与窗口一致：%r"
+           % (cc_section[monthly_index:monthly_index + 3],))
+    expect(not any("预计剩余" in text or "本窗口够用" in text or "额度已用尽" in text
+                   for text in texts),
+           "样本不足时不显示趋势结论：%r" % (texts,))
+    expect("commandcode" in payload["credentials"]
+           and payload["credentials"]["commandcode"]["service"]
+           == COMMANDCODE_KEYCHAIN_SERVICE,
+           "凭据状态应包含 Command Code：%r" % (payload["credentials"],))
+    expect(all(item["key"].startswith("commandcode.")
+               for item in payload["alerts"])
+           if payload["alerts"] else True,
+           "默认未越线时不应有额外通知")
+
+    idle_data = dict(idle_parsed)
+    idle_data.update({"ts": now, "credId": "cid"})
+    idle_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=idle_data)
+    idle_cols = [col for col in idle_payload["columns"]
+                 if col["label"] == "CommandCode"]
+    expect(len(idle_cols) == 1
+           and idle_cols[0]["value"] == "0%\u200a/\u200a28%"
+           and idle_cols[0]["color"] == COLOR["ok"],
+           "空闲 5 小时窗口菜单栏应恢复两格 0%%/28%%：%r" % (idle_cols,))
+    idle_sections = _menu_sections(idle_payload["menu"])
+    idle_cc = next((sec for sec in idle_sections
+                    if sec and any("Command Code" in _menu_text(e) for e in sec)), [])
+    idle_texts = [_menu_text(entry) for entry in idle_cc]
+    idle_hour_index = next(
+        (i for i, text in enumerate(idle_texts)
+         if "\t5小时额度\t" in text), -1)
+    expect(idle_hour_index >= 0
+           and idle_texts[idle_hour_index] == "\t5小时额度\t0.0%"
+           and idle_hour_index + 1 < len(idle_texts)
+           and idle_texts[idle_hour_index + 1] == "\t周额度\t27.8%"
+           and not any("每周额度" in text for text in idle_texts)
+           and sum("重置时间" in text for text in idle_texts) == 1
+           and sum("月结时间" in text for text in idle_texts) == 1
+           and any("\t月度额度\t" in text and "16.7%" in text
+                   for text in idle_texts),
+           "空闲 5 小时窗口详情应显示 0.0%%、不显示其重置时间，周额度/月度不变：%r"
+           % (idle_texts,))
+    expect(any("Command Code" in text for text in idle_texts)
+           and "CommandCode" not in "\n".join(idle_texts),
+           "详情标题仍应是 Command Code：%r" % (idle_texts,))
+
+    both_idle_data = dict(both_idle_parsed)
+    both_idle_data.update({"ts": now, "credId": "cid"})
+    both_idle_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=both_idle_data)
+    both_idle_cols = [col for col in both_idle_payload["columns"]
+                      if col["label"] == "CommandCode"]
+    expect(len(both_idle_cols) == 1
+           and both_idle_cols[0]["value"] == "0%\u200a/\u200a0%"
+           and both_idle_cols[0]["color"] == COLOR["ok"],
+           "5 小时与周同时空闲时菜单栏应显示两格 0%%/0%%：%r" % (both_idle_cols,))
+    both_idle_sections = _menu_sections(both_idle_payload["menu"])
+    both_idle_cc = next((sec for sec in both_idle_sections
+                         if sec and any("Command Code" in _menu_text(e)
+                                        for e in sec)), [])
+    both_idle_texts = [_menu_text(entry) for entry in both_idle_cc]
+    both_idle_hour = next(
+        (i for i, text in enumerate(both_idle_texts)
+         if "\t5小时额度\t" in text), -1)
+    expect(both_idle_hour >= 0
+           and both_idle_texts[both_idle_hour] == "\t5小时额度\t0.0%"
+           and both_idle_hour + 1 < len(both_idle_texts)
+           and both_idle_texts[both_idle_hour + 1] == "\t周额度\t0.0%"
+           and not any("每周额度" in text for text in both_idle_texts)
+           and not any("重置时间" in text for text in both_idle_texts)
+           and sum("月结时间" in text for text in both_idle_texts) == 1
+           and any("\t月度额度\t" in text and "16.7%" in text
+                   for text in both_idle_texts),
+           "两个窗口同时空闲时详情应各显示 0.0%% 且无重置时间，月度不变：%r"
+           % (both_idle_texts,))
+
+    # 超限 / 过期 / 只有月度余额 / 套餐回退的详情和菜单栏。
+    exceed_credits = {
+        "monthlyCredits": 7.5, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {
+            "fiveHour": {"used": 120, "cap": 100, "exceeded": True,
+                         "resetAt": future * 1000},
+            "weekly": {"used": 10, "cap": 100, "resetAt": 0},
+        },
+    }
+    exceed_parsed = parse_commandcode(
+        exceed_credits, {"planId": "unknown", "status": "active"}, now=now)
+    exceed_parsed.update({"ts": now, "credId": "cid"})
+    exceed_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=exceed_parsed)
+    exceed_col = [c for c in exceed_payload["columns"] if c["label"] == "CommandCode"]
+    expect(exceed_col and exceed_col[0]["value"] == "100%"
+           and exceed_col[0]["color"] == COLOR["danger"],
+           "超限窗口菜单栏应封顶 100%% 并危险色：%r" % (exceed_col,))
+    hour_row = next((e for e in exceed_payload["menu"]
+                     if "5小时额度" in _menu_text(e)), None)
+    expect(hour_row and hour_row.get("progress") == 100.0
+           and "100.0%" in _menu_text(hour_row)
+           and any(seg.get("tone") == "danger" for seg in hour_row.get("segments") or []),
+           "超限详情应封顶 100.0%% 并危险色：%r" % (hour_row,))
+    expect(not any("周额度" in _menu_text(e) for e in exceed_payload["menu"]),
+           "resetAt=0 的周窗口不应展示旧值或 0%%")
+    balance_rows = [e for e in exceed_payload["menu"] if "月度余额" in _menu_text(e)]
+    exceed_blob = _menu_blob(exceed_payload)
+    expect(len(balance_rows) == 1 and "7.5" in _menu_text(balance_rows[0])
+           and "progress" not in balance_rows[0] and "%" not in _menu_text(balance_rows[0])
+           and all(seg.get("tone") in ("label", "title")
+                   for seg in balance_rows[0].get("segments") or []),
+           "月度余额只应显示一行中性数值：%r" % (balance_rows,))
+    balance_index = next(
+        (i for i, e in enumerate(exceed_payload["menu"])
+         if "月度余额" in _menu_text(e)), -1)
+    next_after_balance = (
+        exceed_payload["menu"][balance_index + 1]
+        if 0 <= balance_index < len(exceed_payload["menu"]) - 1 else {})
+    expect(balance_index >= 0
+           and "重置时间" not in _menu_text(next_after_balance)
+           and "月结时间" not in _menu_text(next_after_balance)
+           and sum("重置时间" in _menu_text(e) for e in exceed_payload["menu"]) == 1
+           and "月结时间" not in exceed_blob
+           and not any("预计剩余" in _menu_text(e) or "本窗口够用" in _menu_text(e)
+                       for e in exceed_payload["menu"]),
+           "月度余额不显示月结时间或趋势（仅 5 小时窗口有重置时间）：%s" % exceed_blob)
+
+    # 只有月度且没有可展示窗口：菜单占位 --，详情只显示月度；全部缺失失败。
+    only_month = parse_commandcode({
+        "monthlyCredits": 3.25, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {
+            "fiveHour": {"used": 10, "cap": 100, "resetAt": 0},
+            "weekly": {"used": 10, "cap": 100, "resetAt": (int(now) - 5) * 1000},
+        },
+    }, {}, now=now)
+    only_month.update({"ts": now, "credId": "cid"})
+    only_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=only_month)
+    only_col = [c for c in only_payload["columns"] if c["label"] == "CommandCode"]
+    expect(only_col and only_col[0]["value"] == "--"
+           and only_col[0]["color"] == COLOR["danger"],
+           "没有可展示窗口时菜单应占位 --：%r" % (only_col,))
+    only_blob = _menu_blob(only_payload)
+    expect("月度余额" in only_blob and "3.25" in only_blob
+           and "重置时间" not in only_blob and "月结时间" not in only_blob
+           and "5小时额度" not in only_blob and "周额度" not in only_blob,
+           "只有月度余额时详情不对且不应有重置/月结时间：%s" % only_blob)
+
+    # active Form A 但 currentPeriodEnd 缺失/已过期：仍显示月度额度，不显示月结时间。
+    no_reset_month = parse_commandcode({
+        "monthlyCredits": 8.0, "purchasedCredits": 0, "freeCredits": 0,
+        "windowLimits": {},
+    }, {"planId": "individual-go", "status": "active",
+        "currentPeriodEnd": (int(now) - 60) * 1000}, now=now)
+    no_reset_month.update({"ts": now, "credId": "cid"})
+    no_reset_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=no_reset_month)
+    no_reset_blob = _menu_blob(no_reset_payload)
+    expect("月度额度" in no_reset_blob and "20.0%" in no_reset_blob
+           and "重置时间" not in no_reset_blob and "月结时间" not in no_reset_blob
+           and not any("预计剩余" in _menu_text(e) or "本窗口够用" in _menu_text(e)
+                       for e in no_reset_payload["menu"]),
+           "Form A 缺少有效未来 currentPeriodEnd 时只显示月度行与百分比：%s"
+           % no_reset_blob)
+
+    # ISO-8601 字符串在详情中的月结时间渲染：未来显示，缺失/无效/过期不显示。
+    iso_future_end = datetime.fromtimestamp(
+        int(now) + 20 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    iso_future_month = parse_commandcode({
+        "credits": {"monthlyCredits": 8.3308, "purchasedCredits": 0,
+                    "freeCredits": 0},
+        "windowLimits": {},
+    }, {"success": True, "data": {
+        "status": "active", "planId": "individual-go-v1",
+        "currentPeriodEnd": iso_future_end,
+    }}, now=now)
+    iso_future_month.update({"ts": now, "credId": "cid"})
+    iso_future_payload = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=iso_future_month)
+    iso_future_blob = _menu_blob(iso_future_payload)
+    expect("月度额度" in iso_future_blob and "16.7%" in iso_future_blob
+           and "\t月结时间  " in iso_future_blob
+           and "重置时间" not in iso_future_blob,
+           "ISO-8601 未来 currentPeriodEnd 应显示月结时间：%s" % iso_future_blob)
+    iso_expired_end = datetime.fromtimestamp(
+        int(now) - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    for bad_end in (None, "not-a-date", iso_expired_end):
+        iso_bad_month = parse_commandcode({
+            "credits": {"monthlyCredits": 8.3308, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {},
+        }, {"success": True, "data": {
+            "status": "active", "planId": "individual-go-v1",
+            "currentPeriodEnd": bad_end,
+        }}, now=now)
+        iso_bad_month.update({"ts": now, "credId": "cid"})
+        iso_bad_payload = build_payload(
+            cfg, None, None, False, None, None, False, None, None, False,
+            None, None, False, None, None, False, commandcode=iso_bad_month)
+        iso_bad_blob = _menu_blob(iso_bad_payload)
+        expect("月度额度" in iso_bad_blob
+               and "月结时间" not in iso_bad_blob
+               and "重置时间" not in iso_bad_blob,
+               "缺失/无效/过期 ISO currentPeriodEnd 不应显示月结时间：%r / %s"
+               % (bad_end, iso_bad_blob))
+
+    missing_cred = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False,
+        commandcode=None, commandcode_err="未配置密钥")
+    missing_blob = _menu_blob(missing_cred)
+    expect("Command Code" in missing_blob and "未配置密钥" in missing_blob
+           and "Command Code 不可用" not in missing_blob
+           and any(_action_row_ok(e, "去设置…", "open-settings", source="commandcode")
+                   for e in missing_cred["menu"]),
+           "未配置应是中性空态加去设置：%s" % missing_blob)
+    fail_cred = build_payload(
+        cfg, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False,
+        commandcode=None, commandcode_err="HTTP 500")
+    fail_blob = _menu_blob(fail_cred)
+    expect("Command Code 不可用" in fail_blob and "HTTP 500" in fail_blob
+           and any(_action_row_ok(e, "去设置…", "open-settings", source="commandcode")
+                   for e in fail_cred["menu"]),
+           "读取失败应是现有失败空态加去设置：%s" % fail_blob)
+    disabled = deep_merge(DEFAULT_CONFIG, {"commandcode": {"enabled": False}})
+    hidden_payload = build_payload(
+        disabled, None, None, False, None, None, False, None, None, False,
+        None, None, False, None, None, False, commandcode=fetched_cc)
+    expect(not any(c["label"] == "CommandCode" for c in hidden_payload["columns"])
+           and "Command Code" not in _menu_blob(hidden_payload),
+           "默认关闭时菜单和详情都不应出现 CommandCode / Command Code")
+
+    # 本地历史与趋势：只记录 5 小时 / 每周，不记录月度；跨周期隔离。
+    hist = tempfile.mkdtemp()
+    try:
+        t0 = now - 1800
+        old_data = dict(fetched_cc)
+        old_data["fiveHour"] = dict(fetched_cc["fiveHour"], pct=10.0, resetsAt=now + 7200)
+        old_data["weekly"] = dict(fetched_cc["weekly"], pct=20.0, resetsAt=now + 10800)
+        old_data["monthly"] = {"kind": "percent", "pct": 50.0, "exceeded": False}
+        new_data = dict(fetched_cc)
+        new_data["fiveHour"] = dict(fetched_cc["fiveHour"], pct=20.0, resetsAt=now + 7200)
+        new_data["weekly"] = dict(fetched_cc["weekly"], pct=25.0, resetsAt=now + 10800)
+        record_histories(cfg, {"commandcode": old_data}, t0, history_dir=hist)
+        record_histories(cfg, {"commandcode": new_data}, now, history_dir=hist)
+        built = build_trends(cfg, {"commandcode": new_data}, now, history_dir=hist)
+        expect(built.get("commandcode", {}).get("fiveHour", {}).get("status")
+               in ("enough", "deplete", "flat")
+               and built.get("commandcode", {}).get("weekly", {}).get("status")
+               in ("enough", "deplete", "flat")
+               and "monthly" not in built.get("commandcode", {}),
+               "Command Code 趋势应只含 5 小时 / 每周：%r" % (built.get("commandcode"),))
+        hist_doc = load_history("commandcode", now=now, history_dir=hist)
+        expect(set((hist_doc.get("series") or {}).keys()) == {"fiveHour", "weekly"},
+               "历史文件不应写入月度系列：%r" % (hist_doc,))
+        next_data = dict(new_data)
+        next_data["fiveHour"] = dict(new_data["fiveHour"], pct=2.0,
+                                     resetsAt=now + 7200 + 18000)
+        next_data["weekly"] = dict(new_data["weekly"], pct=3.0,
+                                   resetsAt=now + 10800 + 18000)
+        record_histories(cfg, {"commandcode": next_data}, now + 60, history_dir=hist)
+        after = load_history("commandcode", now=now + 60, history_dir=hist)
+        for key in ("fiveHour", "weekly"):
+            points = after["series"][key]["points"]
+            expect(len(points) == 1 and points[0][0] == now + 60,
+                   "窗口重置后旧周期趋势点不得串入：%r" % (points,))
+        reset_trend = build_trends(
+            cfg, {"commandcode": next_data}, now + 60, history_dir=hist)
+        summaries = reset_trend.get("commandcode", {})
+        expect(summaries and all(
+            summary.get("status") == "insufficient"
+            and format_trend_text(summary) is None
+            for summary in summaries.values()),
+               "新周期只有一个样本时不应显示旧周期趋势：%r" % (reset_trend,))
+    finally:
+        shutil.rmtree(hist)
+
+    # 超限窗口跳过趋势预测；颜色、重置时间和其他窗口趋势不受影响。
+    over_hist = tempfile.mkdtemp()
+    try:
+        over_reset = now + 7200
+        over_old = parse_commandcode({
+            "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {
+                "fiveHour": {"used": 20, "cap": 100, "exceeded": False,
+                             "resetAt": over_reset * 1000},
+                "weekly": {"used": 20, "cap": 100, "exceeded": False,
+                           "resetAt": over_reset * 1000},
+            },
+        }, subs_fixture, now=now - 600)
+        over_new = parse_commandcode({
+            "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                        "freeCredits": 0},
+            "windowLimits": {
+                "fiveHour": {"used": 40, "cap": 100, "exceeded": False,
+                             "resetAt": over_reset * 1000},
+                "weekly": {"used": 40, "cap": 100, "exceeded": True,
+                           "resetAt": over_reset * 1000},
+            },
+        }, subs_fixture, now=now)
+        record_histories(cfg, {"commandcode": over_old}, now - 600,
+                         history_dir=over_hist)
+        record_histories(cfg, {"commandcode": over_new}, now,
+                         history_dir=over_hist)
+        over_trends = build_trends(
+            cfg, {"commandcode": over_new}, now, history_dir=over_hist)
+        over_summary = over_trends.get("commandcode", {})
+        expect("fiveHour" in over_summary and "weekly" not in over_summary
+               and over_summary["fiveHour"].get("status") == "deplete"
+               and format_trend_text(over_summary["fiveHour"])
+               == "预计剩余 30 分钟",
+               "超限周窗口应跳过趋势预测，5 小时正常窗口不受影响：%r"
+               % (over_trends,))
+        over_new.update({"ts": now, "credId": "cid"})
+        over_payload = build_payload(
+            cfg, None, None, False, None, None, False, None, None, False,
+            None, None, False, None, None, False, commandcode=over_new,
+            trends=over_trends)
+        over_cols = [c for c in over_payload["columns"]
+                     if c["label"] == "CommandCode"]
+        expect(over_cols and over_cols[0]["value"] == "40%\u200a/\u200a40%"
+               and over_cols[0]["color"] == COLOR["danger"],
+               "超限周窗口菜单栏仍应标红：%r" % (over_cols,))
+        over_sections = _menu_sections(over_payload["menu"])
+        over_cc = next((sec for sec in over_sections
+                        if sec and any("Command Code" in _menu_text(e)
+                                       for e in sec)), [])
+        over_texts = [_menu_text(entry) for entry in over_cc]
+        over_week_index = next(
+            (i for i, text in enumerate(over_texts)
+             if "\t周额度\t40.0%" in text), -1)
+        expect(over_week_index >= 0
+               and over_week_index + 1 < len(over_texts)
+               and over_texts[over_week_index + 1].startswith("\t重置时间  ")
+               and sum("预计剩余 30 分钟" in text for text in over_texts) == 1
+               and not any("本窗口够用" in text for text in over_texts)
+               and (over_week_index + 2 >= len(over_texts)
+                    or not any(k in over_texts[over_week_index + 2]
+                               for k in ("预计剩余", "本窗口够用", "额度已用尽"))),
+               "超限周窗口不得显示趋势预测，且保留危险色与重置时间：%r"
+               % (over_texts,))
+        full_hist = tempfile.mkdtemp()
+        try:
+            full_reset = (now + 10800) * 1000
+            full_old = parse_commandcode({
+                "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                            "freeCredits": 0},
+                "windowLimits": {
+                    "weekly": {"used": 80, "cap": 100, "exceeded": False,
+                               "resetAt": full_reset},
+                },
+            }, subs_fixture, now=now - 600)
+            full_new = parse_commandcode({
+                "credits": {"monthlyCredits": 8.0, "purchasedCredits": 0,
+                            "freeCredits": 0},
+                "windowLimits": {
+                    "weekly": {"used": 120, "cap": 100, "exceeded": True,
+                               "resetAt": full_reset},
+                },
+            }, subs_fixture, now=now)
+            record_histories(cfg, {"commandcode": full_old}, now - 600,
+                             history_dir=full_hist)
+            record_histories(cfg, {"commandcode": full_new}, now,
+                             history_dir=full_hist)
+            full_trends = build_trends(
+                cfg, {"commandcode": full_new}, now, history_dir=full_hist)
+            full_summary = full_trends.get("commandcode", {}).get("weekly")
+            expect(full_summary and full_summary.get("status") == "exhausted"
+                   and format_trend_text(full_summary) == "额度已用尽",
+                   "100%% 超限窗口保留额度已用尽趋势语义：%r"
+                   % (full_trends,))
+        finally:
+            shutil.rmtree(full_hist)
+    finally:
+        shutil.rmtree(over_hist)
+
+    # 通知接入：只用 5 小时 / 每周，exceeded 危险，月度/过期不通知。
+    import notify
+    alert_data = {
+        "error": None,
+        "fiveHour": {"pct": 60.0, "resetsAt": now + 3600, "exceeded": False},
+        "weekly": {"pct": 95.0, "resetsAt": now + 7200, "exceeded": False},
+        "monthly": {
+            "kind": "percent", "pct": 100.0, "exceeded": True,
+            "resetsAt": now + 86400,
+        },
+    }
+    alerts = notify.collect_alerts(
+        DEFAULT_CONFIG, None, None, None, level, commandcode=alert_data)
+    by_key = {item["key"]: item for item in alerts}
+    expect(set(by_key) == {"commandcode.fiveHour", "commandcode.weekly"},
+           "Command Code 通知不应包含月度：%r" % (by_key,))
+    expect(by_key["commandcode.fiveHour"]["level"] == "warn"
+           and by_key["commandcode.weekly"]["level"] == "danger"
+           and by_key["commandcode.fiveHour"]["source"] == "Command Code",
+           "Command Code 阈值级别不对：%r" % (by_key,))
+    high_cfg = deep_merge(DEFAULT_CONFIG, {"thresholds": {"warn": 50, "danger": 150}})
+    exceeded_alerts = notify.collect_alerts(
+        high_cfg, None, None, None, level, commandcode={
+            "error": None,
+            "fiveHour": {"pct": 100.0, "resetsAt": now + 3600, "exceeded": True},
+            "weekly": {"pct": 10.0, "resetsAt": 0, "exceeded": False},
+        })
+    expect([a["key"] for a in exceeded_alerts] == ["commandcode.fiveHour"]
+           and exceeded_alerts[0]["level"] == "danger",
+           "exceeded 应按危险处理，过期窗口不通知：%r" % (exceeded_alerts,))
+    expired_alerts = notify.collect_alerts(
+        DEFAULT_CONFIG, None, None, None, level, commandcode={
+            "error": None,
+            "fiveHour": {"pct": 60.0, "resetsAt": now - 1, "exceeded": False},
+        })
+    expect(not expired_alerts, "已过期窗口不应触发通知：%r" % (expired_alerts,))
+    newer_alerts = notify.collect_alerts(
+        DEFAULT_CONFIG, None, None, None, level, commandcode={
+            "error": None,
+            "fiveHour": {"pct": 60.0, "resetsAt": now + 3600 + 7200, "exceeded": False},
+            "weekly": {"pct": 95.0, "resetsAt": now + 7200 + 7200, "exceeded": False},
+        })
+    expect(notify.same_notice(by_key["commandcode.fiveHour"]["id"],
+                              newer_alerts[0]["id"]) is False,
+           "窗口重置后通知去重指纹应进入新周期")
+
+
 def self_test():
     """不联网、不读 Keychain。覆盖未配置、关闭数据源，以及单源失败不影响其它列。"""
     global HOME
@@ -5215,6 +6582,7 @@ def self_test():
     _expect_trend_history(expect)
     _expect_trend_calc(expect)
     _expect_trend_display(expect)
+    _expect_commandcode(expect)
 
     if failures:
         sys.stderr.write("\n".join(failures) + "\n")
@@ -5231,7 +6599,8 @@ def main():
         sys.exit(self_test())
     for flag, verifier in (("--verify-cursor-token", verify_cursor_token),
                            ("--verify-deepseek-key", verify_deepseek_key),
-                           ("--verify-claude-key", verify_claude_key)):
+                           ("--verify-claude-key", verify_claude_key),
+                           ("--verify-commandcode-key", verify_commandcode_key)):
         if flag in argv:
             result = verifier(sys.stdin.read())
             sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -5279,6 +6648,13 @@ def main():
         elif key == "deepseek":
             service = cfg["deepseek"]["keychainService"]
             cid = current_cred_id(lambda: read_deepseek_key(service))
+        elif key == "commandcode":
+            menu, detail = source_places(cfg, "commandcode", default=False)
+            if menu or detail:
+                service = commandcode_service_name(cfg)
+                cid = current_cred_id(lambda: read_commandcode_key(service))
+            else:
+                cid = None
         else:
             cid = None
         cred_ids[key] = cid
@@ -5312,7 +6688,7 @@ def main():
 
     cred_snapshot = {
         key: provider_cred_id(key)
-        for key in ("claude", "cursor", "deepseek")
+        for key in ("claude", "cursor", "deepseek", "commandcode")
     }
     cursor_on = active("cursor")
     cursor_fresh = is_fresh("cursor") if cursor_on else False
@@ -5351,6 +6727,19 @@ def main():
         state, current_cid=cred_snapshot["claude"] if claude_on else None,
         manual=manual_network, skip_fetch=skip_network,
         last_error=last_errors.get("claude"), now=now)
+    commandcode_on = active("commandcode", default=False)
+    commandcode_fresh = is_fresh("commandcode") if commandcode_on else False
+    commandcode_cache_hit = bool(
+        commandcode_on and not skip_network and not manual_network
+        and commandcode_fresh and cached_entry("commandcode") is not None)
+    commandcode, commandcode_err, commandcode_stale, drop_commandcode = resolve_guarded(
+        "commandcode", commandcode_on,
+        lambda: fetch_commandcode(commandcode_service_name(cfg)),
+        cached_entry("commandcode"),
+        commandcode_fresh,
+        state, current_cid=cred_snapshot["commandcode"] if commandcode_on else None,
+        manual=manual_network, skip_fetch=skip_network,
+        last_error=last_errors.get("commandcode"), now=now)
     # ChatGPT 读本地文件，手动刷新每次都要重扫，不受 TTL 与防连点限制。
     codex_on = active("codex")
     codex_fresh = is_fresh("codex", local=True) if codex_on else False
@@ -5403,7 +6792,8 @@ def main():
             ("deepseek", deepseek, drop_deepseek),
             ("codex", codex, drop_codex),
             ("claude", claude, drop_claude),
-            ("agy", agy, drop_agy)):
+            ("agy", agy, drop_agy),
+            ("commandcode", commandcode, drop_commandcode)):
         if drop:
             state.pop(key, None)
         elif data is not None and not data.get("error"):
@@ -5420,6 +6810,8 @@ def main():
              claude_fresh and not manual_network, cred_snapshot["claude"]),
             ("agy", agy, agy_err, agy_stale,
              agy_fresh and not manual_network),
+            ("commandcode", commandcode, commandcode_err, commandcode_stale,
+             commandcode_fresh and not manual_network, cred_snapshot["commandcode"]),
         ),
         skip_network=skip_network,
     )
@@ -5442,6 +6834,8 @@ def main():
             ("cursor", cursor_on, cursor_cache_hit, cursor, cursor_err, cursor_stale),
             ("deepseek", deepseek_on, deepseek_cache_hit, deepseek, deepseek_err, deepseek_stale),
             ("claude", claude_on, claude_cache_hit, claude, claude_err, claude_stale),
+            ("commandcode", commandcode_on, commandcode_cache_hit,
+             commandcode, commandcode_err, commandcode_stale),
             ("codex", codex_on, codex_cache_hit, codex, codex_err, codex_stale),
             ("agy", agy_on, agy_cache_hit, agy, agy_err, agy_stale)):
         if fetched_successfully(source, enabled, cache_hit, data, err, stale):
@@ -5459,6 +6853,7 @@ def main():
             "claude": claude if claude_on else None,
             "codex": codex if codex_on else None,
             "agy": agy if agy_on else None,
+            "commandcode": commandcode if commandcode_on else None,
         }, now)
     except Exception:
         trends = {}
@@ -5468,6 +6863,7 @@ def main():
         cursor=cursor, cursor_err=cursor_err,
         deepseek=deepseek, deepseek_err=deepseek_err,
         claude=claude, claude_err=claude_err,
+        commandcode=commandcode, commandcode_err=commandcode_err,
         cred_ids=cred_snapshot,
         state=state,
     )
@@ -5476,6 +6872,9 @@ def main():
                             codex, codex_err, codex_stale,
                             claude, claude_err, claude_stale,
                             agy, agy_err, agy_stale,
+                            commandcode=commandcode,
+                            commandcode_err=commandcode_err,
+                            commandcode_stale=commandcode_stale,
                             credentials=credentials, trends=trends)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 

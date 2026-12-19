@@ -6,9 +6,9 @@
 
 Watch your AI quotas wax and wane — right from the macOS menu bar.
 
-在 macOS 菜单栏查看 ChatGPT、Claude、Cursor、DeepSeek 等 AI 额度与余额。
+在 macOS 菜单栏查看 ChatGPT、Claude、Cursor、DeepSeek、Command Code 等 AI 额度与余额。
 
-macOS 菜单栏常驻小组件，同时显示 **ChatGPT（Codex）订阅额度**、**Claude 订阅额度**、**Antigravity 额度**、**Cursor 订阅额度双池**、**Grok Bot 独立周额度** 与 **DeepSeek 账户余额**。Grok Bot 和 Cursor 月度双池是两笔额度，共用同一条 Cursor token。账号有这笔周额度时，菜单栏对应列的标签是 **Cursor / Grok Bot**（斜线两侧是普通空格），数值是三格已用百分比；没有时标签仍是 **Cursor**，只有两格百分比。Claude 这一列是 claude.ai 的 5 小时与周额度，已用百分比，和 ChatGPT 同一套读法。
+macOS 菜单栏常驻小组件，同时显示 **ChatGPT（Codex）订阅额度**、**Claude 订阅额度**、**Antigravity 额度**、**Cursor 订阅额度双池**、**Grok Bot 独立周额度**、**DeepSeek 账户余额** 与可选的 **Command Code 额度**。Grok Bot 和 Cursor 月度双池是两笔额度，共用同一条 Cursor token。账号有这笔周额度时，菜单栏对应列的标签是 **Cursor / Grok Bot**（斜线两侧是普通空格），数值是三格已用百分比；没有时标签仍是 **Cursor**，只有两格百分比。Claude 这一列是 claude.ai 的 5 小时与周额度，已用百分比，和 ChatGPT 同一套读法。
 
 ```
 ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，标签+数值两行显示
@@ -26,6 +26,7 @@ ChatGPT    Claude       Cursor / Grok Bot    DeepSeek    ← 菜单栏常驻，�
 | Antigravity | Gemini 5 小时 / Gemini 7 天。某一档没有时不显示那一格。Argon 和 Claude 的额度只在详情里 |
 | Cursor / Grok Bot | Cursor Models / Others Models / Grok Bot。没有独立的 Grok Bot 额度时，标题退回「Cursor」，数字只有前两个 |
 | DeepSeek | 账户余额（不是百分比） |
+| CommandCode | 菜单栏标题为 `CommandCode`（详情和设置仍显示 `Command Code`）。默认关闭；开启后显示 5 小时额度已用 / 周额度已用（与 Claude 同格式），5 小时或周窗口无活跃窗口但接口返回有效 `used=0` 时仍保留对应格（如 `0%/28%` 或 `0%/0%`）；没有可展示窗口时显示 `--`。月度额度/余额只在详情里 |
 
 Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格；有第三格时，Grok Bot 的已用百分比也参与比较。
 
@@ -33,7 +34,7 @@ Cursor 这一列的颜色看当前显示出来的百分比里较高的那一格�
 
 账号没有这笔独立额度，或这一次没有拿到已用百分比时，这两行不出现，菜单栏标签保持「Cursor」，只显示两格百分比。菜单上写「Grok Bot」，不写协议名 Sand。下拉菜单里 ChatGPT 区块的标题是「ChatGPT」。
 
-点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。有本地历史且样本足够时，详情还会在每个有数据的计费窗口下显示与重置时间左缘对齐的结论行和迷你曲线：只显示结论，不再带「趋势」标签；预计耗尽显示「预计剩余 …」，本窗口够用显示「本窗口够用」，已用尽按百分比或余额显示「额度已用尽」或「余额已用尽」；样本不足、计费窗口已重置、余额未下降或没有估算结论时不显示这一行。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
+点击菜单栏项可展开详情：额度进度条、重置倒计时、Claude 的模型周额度（接口有才出现）、Grok Bot 的一周额度、Antigravity 各额度桶、DeepSeek 充值/赠送拆分、Command Code 的 5 小时 / 周额度与月度额度或月度余额（月度 Form A 在订阅 active 且周期结束时间为有效未来时间时显示月结时间与倒计时）。菜单底部的「用量面板」列出 ChatGPT、Claude、Cursor、DeepSeek 的官方页面。有本地历史且样本足够时，详情还会在每个有数据的计费窗口下显示与重置时间左缘对齐的结论行和迷你曲线：只显示结论，不再带「趋势」标签；预计耗尽显示「预计剩余 …」，本窗口够用显示「本窗口够用」，已用尽按百分比或余额显示「额度已用尽」或「余额已用尽」；样本不足、计费窗口已重置、余额未下降或没有估算结论时不显示这一行。数据源互相独立，只配自己要用的即可。没配 Cursor token、没配 Claude sessionKey、本机没有 Codex 会话，或本机没有已登录的官方 Antigravity 时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
 
 ---
 
@@ -86,7 +87,7 @@ zip 里是 ad-hoc 签名的 `Wane.app`，以及同层的 `quota.1m.sh`、`lib/re
 5. **打开 `.app`**。再双击 `Wane.app`。系统设置 → 隐私与安全性里的「仍要打开」，以及右键 → 打开，有时也能过；仍提示已损坏时，回到第 4 步。
 6. **开机自启（可选）**。把**这个解压目录里的** `Wane.app` 加进登录项，不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
 
-配置改同目录的 `config.json`，改完无需重启，下一轮刷新生效。缓存写在同目录的 `cache/`，第一次取数后出现。Cursor / DeepSeek / Claude 的凭证写在本机钥匙串，步骤与源码安装相同，见下文「配置」。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。
+配置改同目录的 `config.json`，改完无需重启，下一轮刷新生效。缓存写在同目录的 `cache/`，第一次取数后出现。Cursor / DeepSeek / Claude / Command Code 的凭证写在本机钥匙串，步骤与源码安装相同，见下文「配置」。没配 Cursor token、没配 Claude sessionKey，或本机没有 Codex 会话时，对应那一列会显示「不可用」或读取失败，其余照常，这不是安装失败。Command Code 默认关闭，配置 API Key 并验证通过后详情自动显示，菜单栏仍保持默认关闭。
 
 要求：macOS 12 或更新，以及本机有 `/usr/bin/python3`（安装 Xcode 命令行工具后就有）。`release.yml` 在 `macos-latest` 上打出来的是 **arm64** 可执行文件。Intel Mac 跑不了这个包，请按下面的「快速开始」在本机编译。
 
@@ -119,12 +120,13 @@ open native/"Wane.app"
 
 程序从可执行文件向上逐级查找 `quota.1m.sh`。源码树里 `.app` 在 `native/`，脚本在仓库根；Release zip 里脚本与 `.app` 同级。两条都能找到。把 `.app` 单独放到一个没有 `quota.1m.sh` 的目录（例如只把 `.app` 拷进「应用程序」，而不是整份解压目录）时，菜单没有数据。从 Release 安装时，整份目录的放法见上文第 2 步。
 
-然后在菜单栏点开这一项配置。菜单里的入口会先向对应接口校验，通过才写入 Keychain。命令行里 Cursor 同样先校验；下面这两条 DeepSeek 和 Claude 的 `security` 命令不校验，粘错了要等下一轮刷新才看得到失败。服务名、校验规则和两种入口的差别见下文「配置」。
+然后在菜单栏点开这一项配置。菜单里的入口会先向对应接口校验，通过才写入 Keychain；Command Code 在设置 →「凭据与充值」或配置引导里配置 API Key，同样先校验、通过才写入 Keychain。命令行里 Cursor 同样先校验；下面这三条 DeepSeek、Claude 和 Command Code 的 `security` 命令不校验，粘错了要等下一轮刷新才看得到失败。服务名、校验规则和两种入口的差别见下文「配置」。
 
 ```bash
 bash scripts/cursor-token.sh                                         # Cursor，可选
 security add-generic-password -U -s deepseek-api-key -a "$USER" -w   # DeepSeek，可选
 security add-generic-password -U -s claude-session-key -a "$USER" -w # Claude，可选
+security add-generic-password -U -s commandcode-api-key -a "$USER" -w # Command Code，可选
 ```
 
 > 要求：macOS 12+（`native/Info.plist` 的 `LSMinimumSystemVersion`）。Xcode 命令行工具提供 `swiftc`、`iconutil` 和 `/usr/bin/python3`。取数脚本 `quota.1m.sh` 按这个顺序找解释器：`/usr/bin/python3`、`/opt/homebrew/bin/python3`、`/usr/local/bin/python3`。`scripts/cursor-token.sh` 固定使用 `/usr/bin/python3`。
@@ -137,7 +139,7 @@ security add-generic-password -U -s claude-session-key -a "$USER" -w # Claude，
 > ```
 >
 > 只有向上找 `quota.1m.sh` 失败时才会读 `WANE_HOME`。
-> ChatGPT 额度不用配凭证，读的是本机 Codex CLI 会话；Cursor / DeepSeek / Claude 的凭证说明见下文。Grok Bot 不另配凭证，和 Cursor 共用 `cursor-access-token`。Claude 用的是 claude.ai 的 `sessionKey`，不是 Claude Code 的 OAuth，也不是 API Key。
+> ChatGPT 额度不用配凭证，读的是本机 Codex CLI 会话；Cursor / DeepSeek / Claude / Command Code 的凭证说明见下文。Grok Bot 不另配凭证，和 Cursor 共用 `cursor-access-token`。Claude 用的是 claude.ai 的 `sessionKey`，不是 Claude Code 的 OAuth，也不是 API Key。Command Code 只读 Keychain 中配置的 API Key，不读取命令行登录文件（如 `~/.commandcode/auth.json`）。
 > 凭证只进本机 Keychain，边界见 [SECURITY.md](SECURITY.md)。
 
 **开机自启**：把 `native/Wane.app` 这个路径加进登录项。从 Release 安装的，改为解压目录里的那一份（见上文第 6 步），不要加另一份拷贝。macOS 13 及以后：系统设置 → 通用 → 登录项（较新版本里叫「登录项与扩展」）。macOS 12：系统偏好设置 → 用户与群组 → 登录项。
@@ -160,6 +162,7 @@ pkill -f "Wane.app/Contents/MacOS/wane"
 | DeepSeek 余额 | `api.deepseek.com/user/balance`（官方公开接口） | macOS Keychain 中的 API Key | |
 | Claude 订阅用量 | `claude.ai/api/organizations`，再 `claude.ai/api/organizations/{uuid}/usage` | macOS Keychain 中的 `sessionKey`（默认 service `claude-session-key`） | 用量页用的未公开接口。已用百分比，不是 API 余额。见下文「配置 Claude 密钥」 |
 | Antigravity 额度 | 本机官方 `agy --print /usage --output-format json` | 无需另配。登录态留在官方 Antigravity | 每 5 分钟一次。不读 OAuth，不自己请求 Google。见下文「Antigravity 额度」 |
+| Command Code 额度 | `https://api.commandcode.ai` 的 `GET /v1/billing/credits` 与 `GET /v1/billing/subscriptions`（`Authorization: Bearer <key>`，固定 `User-Agent: Wane/0.4.1`） | macOS Keychain 中的 API Key（默认 service `commandcode-api-key`），需在设置或引导里配置一次；不读取 CLI 登录文件 | 5 小时 / 周滚动窗口 + 月度额度或余额；月度 Form A 在订阅 active 且 `currentPeriodEnd` 为有效未来时间时显示月结时间与倒计时，Form B 只显示一行余额且不显示日期；只读这两个 GET，不调用 `/v1/usage/summary`，无需 `orgId`/`whoami`。核心路径、字段、认证头与错误体已用授权 Key 只读核对通过，需自定义 User-Agent（urllib 默认 UA 会被 Cloudflare 403）；取消状态不影响月结时间显示。套餐月度上限表来自官方 CLI v1.96.2，需随官方套餐调整维护（见下文「Command Code 额度与配置」） |
 
 **关于 Cursor 凭证的边界（重要）**：额度用的 token **不从 Cursor 内部存储读取，也不解密**。
 你自己从客户端取出，存进自己的 Keychain 条目，程序只读这一条。
@@ -180,14 +183,25 @@ Cursor 登录态踢掉。若在 Cursor 里退出登录/重新登录，旧 token 
 会话文件，不是实时接口——不用 Codex 时数据停留在最后一次任务；窗口重置时刻
 过后由本地推断归零显示。需 ChatGPT 订阅登录 + 官方直连（经代理/路由时该字段为空）。
 
-四个数据源**互相独立**：其中一个失效时，其余照常显示，失效的那项会给出文字提示而非中断整个组件。
+**Command Code 数据的边界**：只用授权 API Key 以只读 GET 访问 `api.commandcode.ai`，
+不读取命令行 CLI 登录文件或缓存，不调用未批准的 `/v1/usage/summary`。
+Key 只写入本机 Keychain，不落库、不写日志、不进缓存/仓库/预览图/截图，界面也不回显。
+真实接口已由项目方用 owner 授权的 Key 完成只读核对：`/v1` 可用（`/alpha` 也返回 200，实现继续用 `/v1`），
+`credits` 与 `subscriptions` 两个 GET 均返回 200；无需 `orgId`，因此未调用 `whoami`。
+菜单栏列标题使用 `CommandCode`，详情与设置仍使用 `Command Code`，详情窗口标签为「5小时额度」「周额度」；
+5 小时或周窗口无活跃计时（接口返回有效 `used=0` 且 `resetAt=0`/缺失）时仍显示 `0.0%`，但不显示重置时间，过期且 `used>0` 仍隐藏旧值；
+月度 Form A 的订阅周期结束时间仅在 active 且为有效未来时间时展示为月结时间（取 `subscriptions.currentPeriodEnd`，表示当前订阅周期/月结结束时刻，不声称下一次一定重置）；
+真实响应包含 `cancelAtPeriodEnd`/`cancelAt`/`canceledAt`，取消状态不影响月结时间显示，仍按 active + 有效未来 `currentPeriodEnd` 门控；
+真实 Keychain、真机 UI 与系统通知流程仍待真机验证。
+
+各数据源**互相独立**：Command Code 也独立取数、缓存与失败降级，其中一个失效时，其余照常显示，失效的那项会给出文字提示而非中断整个组件。
 Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没有这笔额度时，只是不显示 Grok Bot，Cursor 双池仍用这次结果。
 
 ### 本地用量趋势
 
 每次成功取数（不是缓存命中或降级缓存）后，按当前开启的数据源分别把已用百分比或余额追加到 `cache/history/<数据源>.json`。每个计费窗口单独一条系列，重置时间变化时旧窗口的点会被丢弃。每个系列最多保留最近 240 点，每个数据源最多 32 个系列，超过 7 天的点会清理；写入和读取时都会执行这套清理。历史只依赖本机已经取到的数据，不新增任何网络请求，也不改变 401/403 熔断、429 退避和 60 秒抓取缓存下限。关闭或隐藏的数据源不记录；历史文件读写失败不影响取数、菜单和通知。
 
-详情里的预计耗尽按最近 1 小时的样本速度计算（近 1 小时不够时退回本窗口样本），至少需要 2 个样本且跨度达到 5 分钟；刚好在重置时刻达到 100% 也算「本窗口够用」。余额则按余额下降速度估算。趋势行只显示结论，用单个前导 tab 与重置时间左缘对齐，结论按阈值等级的主色加粗，右侧迷你曲线与进度轨同起点、同宽度；长结论在曲线左缘前留出空隙并截断，关闭进度条或调整进度条宽度时也不撑宽菜单，新增趋势行和「去设置…」等设置入口不会撑宽菜单。样本不足、计费窗口已重置、余额未下降，以及没有重置时间的零增长不显示趋势行；百分比耗尽只显示「预计剩余 …」或「本窗口够用」，达到 100% 显示「额度已用尽」，余额为 0 显示「余额已用尽」。
+详情里的预计耗尽按最近 1 小时的样本速度计算（近 1 小时不够时退回本窗口样本），至少需要 2 个样本且跨度达到 5 分钟；刚好在重置时刻达到 100% 也算「本窗口够用」。余额则按余额下降速度估算。趋势行只显示结论，用单个前导 tab 与重置时间左缘对齐，结论按阈值等级的主色加粗，右侧迷你曲线与进度轨同起点、同宽度；长结论在曲线左缘前留出空隙并截断，关闭进度条或调整进度条宽度时也不撑宽菜单，新增趋势行和「去设置…」等设置入口不会撑宽菜单。样本不足、计费窗口已重置、余额未下降，以及没有重置时间的零增长不显示趋势行；百分比耗尽只显示「预计剩余 …」或「本窗口够用」，达到 100% 显示「额度已用尽」，余额为 0 显示「余额已用尽」。Command Code 窗口带 `exceeded=true` 且百分比未到 100% 时跳过该窗口的趋势预测（不显示「预计剩余 …」或「本窗口够用」），达到 100% 仍显示「额度已用尽」；颜色与通知不变。
 
 ---
 
@@ -209,28 +223,115 @@ Grok Bot 算在 Cursor 这一次取数里：周额度请求失败，或账号没
 | `claude.keychainService` | `claude-session-key` | Keychain 条目的服务名 |
 | `agy.menu` / `agy.detail` | `false` | 菜单栏只显示 Gemini 5 小时和 Gemini 7 天。详情列出全部额度桶。默认都关 |
 | `agy.enabled` | `false` | 同上。没有 `menu` 和 `detail` 时两处都跟着它 |
+| `commandcode.menu` / `commandcode.detail` | `false` | 菜单栏、详情是否显示 Command Code。默认都关；首次配置验证通过后详情自动打开，菜单栏保持默认关闭，可在设置里手动改回 |
+| `commandcode.enabled` | `false` | 同上。没有 `menu` 和 `detail` 时两处都跟着它；关闭或没有 Key 时不发任何网络请求 |
+| `commandcode.keychainService` | `commandcode-api-key` | Keychain 条目的服务名 |
 | `display.cacheSeconds.fetch` | `300` | 网络类数据源的缓存秒数（最低 60 秒，低于 60 秒会被自动钳制） |
 | `display.cacheSeconds.local` | `20` | 本地类数据源（ChatGPT）的缓存秒数 |
 | `display.showBars` | `true` | 下拉菜单中是否显示进度条 |
 | `display.barWidth` | `8` | 进度条格数 |
-| `display.sourceOrder` | `["codex", "claude", "agy", "cursor", "deepseek"]` | 数据源顺序：ChatGPT、Claude、Antigravity、Cursor、DeepSeek。设置里拖动手柄调整，点「应用」或「保存并关闭」后写入。菜单栏多列、下拉详情和「用量面板」子菜单都按这个顺序；用量面板没有 Antigravity。Grok Bot 仍在 Cursor 块内。缺省或非法项按这个默认顺序补全 |
+| `display.sourceOrder` | `["codex", "claude", "agy", "cursor", "deepseek", "commandcode"]` | 数据源顺序：ChatGPT、Claude、Antigravity、Cursor、DeepSeek、Command Code。设置里拖动手柄调整，点「应用」或「保存并关闭」后写入。菜单栏多列、下拉详情和「用量面板」子菜单都按这个顺序；用量面板没有 Antigravity。Grok Bot 仍在 Cursor 块内。缺省或非法项按这个默认顺序补全；旧配置没有 `commandcode` 时自动补在末尾 |
 | `thresholds.warn` | `50.0` | 用量达到该百分比转为琥珀色，并作为额度通知的预警线 |
 | `thresholds.danger` | `80.0` | 用量达到该百分比转为红色，并作为额度通知的危险线 |
-| `notifications.enabled` | `true` | 为 true 时，ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额达到上面的阈值（或官方标记为已无法请求）时，各发一条本机系统通知。同一阈值在同一重置周期只发一次；掉下去又在 30 分钟内回来不重复发。把阈值调低后，下一轮刷新按新阈值再判断。`false` 则不发。通知失败不影响菜单栏取数。Claude 不另设开关或阈值 |
+| `notifications.enabled` | `true` | 为 true 时，ChatGPT 与 Claude 的 5 小时和周额度、Claude 下拉里的模型周额度和额外用量、Cursor 的合计、两个模型池和 Grok Bot、Antigravity 各额度桶的已用百分比、DeepSeek 余额、Command Code 的 5 小时和周额度达到上面的阈值（或 Command Code 官方标记为超限）时，各发一条本机系统通知。Command Code 月度额度/余额不发通知，也不做趋势预测；月度 Form A 的月结时间仅作展示。同一阈值在同一重置周期只发一次；掉下去又在 30 分钟内回来不重复发。把阈值调低后，下一轮刷新按新阈值再判断。`false` 则不发。通知失败不影响菜单栏取数。Claude 不另设开关或阈值 |
 | `update.auto` | `false` | 为 true 时，菜单里的新版本可以下载、校验，确认后替换当前 Release 目录。默认关闭，只打开 Release 页面 |
 
-**刷新节奏**：App 每 60 秒调用一次取数脚本；网络类（Cursor 双池与 Grok Bot、DeepSeek、Claude、Antigravity）由 300 秒
-缓存挡住不重复发请求。Grok Bot 跟 Cursor 双池放在同一次结果里，共用这一档缓存。Antigravity 到点才运行一次官方 `agy --print /usage`，超时 30 秒。本地类（ChatGPT）每次重读（成本≈0）。新增数据源只需在
+**刷新节奏**：App 每 60 秒调用一次取数脚本；网络类（Cursor 双池与 Grok Bot、DeepSeek、Claude、Antigravity、Command Code）由 300 秒
+缓存挡住不重复发请求。Command Code 关闭或没有 Key 时零网络请求。Grok Bot 跟 Cursor 双池放在同一次结果里，共用这一档缓存。Antigravity 到点才运行一次官方 `agy --print /usage`，超时 30 秒。本地类（ChatGPT）每次重读（成本≈0）。新增数据源只需在
 `lib/report.py` 中决定归 fetch 还是 local 档。
 
 **手动刷新**：点「手动刷新」时无视普通缓存 TTL，立即重取已启用的数据源（本地 ChatGPT 每次重扫，网络类也真正请求，不再返回旧缓存）。为避免误触引发风控，网络类数据源有 10 秒防连点：10 秒内再次手动刷新只显示已有结果、不重复发请求。
 
 **防风控机制**：为避免在凭据失效、风控拦截或限流期间高频重打未公开接口，程序内置四项保护：
 
-- **401 / 403 同凭据熔断**：Claude、Cursor、DeepSeek 返回 HTTP 401 或 403（含 Cloudflare / 风控 403）时，会在 `cache/state.json` 记录熔断状态与当前凭据的 SHA-256 指纹（不保存凭据原文）。熔断期间后台定时刷新会跳过该数据源的远程请求并维持原有错误提示；更换凭据，或点击「手动刷新」/ 通过配置弹窗重新验证后解除并重新请求。
+- **401 / 403 同凭据熔断**：Claude、Cursor、DeepSeek、Command Code 返回 HTTP 401 或 403（含 Cloudflare / 风控 403）时，会在 `cache/state.json` 记录熔断状态与当前凭据的 SHA-256 指纹（不保存凭据原文）。熔断期间后台定时刷新会跳过该数据源的远程请求并维持原有错误提示；更换凭据，或点击「手动刷新」/ 通过配置弹窗重新验证后解除并重新请求。
 - **429 指数退避**：网络数据源返回 HTTP 429 时进入冷却期，按 15 分钟 → 30 分钟 → 60 分钟（封顶）指数退避；若响应带有合法 `Retry-After`（秒数或 HTTP 日期），取较大值并同样以 60 分钟封顶。冷却期内跳过远程请求并继续用缓存降级展示，成功取数后重置退避计数；「手动刷新」可绕过退避尝试一次。
 - **手动刷新 10 秒防连点**：网络类数据源在 10 秒内连续手动刷新时只返回已有结果，不重复发请求；本地 ChatGPT 不受此限，每次手动刷新都重新扫描本地会话文件。
 - **抓取缓存最低 60 秒**：`display.cacheSeconds.fetch` 默认 300 秒，无论在 `config.json` 还是设置面板中都强制不低于 60 秒，设置面板低于 60 秒时会显式提示并钳制为 60 秒。
+
+### Command Code 额度与配置
+
+Command Code 默认关闭，用来查看 **5 小时 / 周滚动额度** 以及 **月度额度或月度余额**。
+菜单栏标题显示 `CommandCode`（去掉中间空格，仅菜单栏列标题如此；详情面板和设置窗仍显示 `Command Code`）。
+菜单栏开启后只显示 5 小时与周的已用百分比（与 Claude 同格式），不显示月度；
+详情按 `Command Code`、`5小时额度`、`周额度`、`月度额度` / `月度余额` 的顺序排列。
+首次配置验证通过后详情自动显示，菜单栏仍保持默认关闭；可在「设置 Settings」→「数据源」 | 「凭据与充值」里单独调整。
+
+**API Key 获取路径**：登录 `commandcode.ai` → `Studio` → `API Keys` 创建 API Key。
+设置窗口的 Command Code 凭据项和首次配置引导都提供这条路径提示。把 Key 粘贴进弹窗后会**立即校验**，
+只有校验通过才写入本机 Keychain（默认 service `commandcode-api-key`）；
+校验失败或接口返回 401/403 时给出明确提示，**不会覆盖原有可用 Key**。
+Key 只用于请求时的 `Authorization: Bearer <key>`，不会显示、打印、写日志、进缓存、进仓库、进预览图或截图，
+也不会自动读取命令行 CLI 的登录文件（如 `~/.commandcode/auth.json`）。
+
+**只读边界与接口状态**：只允许两个只读 GET：
+
+- `GET https://api.commandcode.ai/v1/billing/credits`
+- `GET https://api.commandcode.ai/v1/billing/subscriptions`
+
+仅在启用且配置了 Key 时调用；关闭或没有 Key 时零网络请求。
+`/v1/usage/summary` 未获批准，不调用；`/v1/whoami` 当前未调用，真实接口核对确认无需 `orgId`。
+请求头固定带 `Authorization: Bearer <key>`、`Accept: application/json` 和 `User-Agent: Wane/0.4.1`：
+urllib 默认 `Python-urllib/...` User-Agent 会被 Cloudflare 返回 HTTP 403，固定自定义 User-Agent 后同一 Key、同一 URL 返回 200。
+真实接口核对结果（owner 授权 Key、只读执行，无真实 Key/账号 ID/隐私字段写入仓库）：
+
+- `/v1` 可用，`/alpha` 也返回 200，实现继续使用 `/v1`；无需 `orgId`，没有调用 `whoami`。
+- `credits` 顶层结构为 `credits{monthlyCredits, purchasedCredits, freeCredits, ...}` 与
+  `windowLimits{fiveHour{used, cap, exceeded, resetAt(ms)}, weekly{...}}`；
+  解析兼容这种真实结构以及旧 fixture 的扁平字段和 `{"data": ...}` 包装。
+- `subscriptions` 为 `{"success": true, "data": {...}}`；`data` 含 `status`、`planId`、
+  `currentPeriodStart`/`currentPeriodEnd`（ISO-8601 字符串，如 `YYYY-MM-DDTHH:MM:SS.000Z`，保留毫秒时间戳兼容）
+  以及 `cancelAtPeriodEnd`/`cancelAt`/`canceledAt`。
+- 真实套餐 `individual-go-v1` 在套餐表内（月度上限 10 credits）；`monthlyCredits≈8.3308` 时 Form A 约为 `16.7%`。
+- 接口字段、认证头和错误体已核对通过；取消状态不影响月结时间显示，真实 Keychain / 真机 UI / 通知仍待真机验证。
+
+**窗口与月度规则**：
+
+- `windowLimits.fiveHour` / `weekly` 读取 `{used, cap, exceeded, resetAt}`，`resetAt` 为毫秒时间戳。
+  `cap <= 0`、缺失或无效视为不可展示；百分比保留 1 位小数并封顶 `100.0%`，
+  超过 100% 或 `used >= cap` 或 `exceeded=true` 用危险色；通知沿用现有预警 / 危险阈值，同一重置周期不重复。
+  `exceeded=true` 且百分比未到 100% 时跳过该窗口的趋势预测（不显示「预计剩余 …」/「本窗口够用」），达到 100% 仍按既有规则显示「额度已用尽」。
+  5 小时或周窗口无活跃窗口时（如 `resetAt=0`/缺失且有效的 `used=0, cap>0`）仍显示对应窗口的 0.0% 和 0% 进度条，
+  只是不显示「重置时间」行；菜单栏随之保留对应格，例如仅 5 小时空闲为 `0%/28%`，两格都空闲为 `0%/0%`。
+  `resetAt` 已过期且 `used>0` 仍按过期旧值隐藏，不展示旧消耗（5 小时与周相同）。
+  有有效未来 `resetAt` 的 5 小时 / 周额度有进度条、重置时间与倒计时；本地历史样本足够时显示趋势结论，重置时隐藏。
+- 月度：只有当 `subscriptions` 为 `active` 订阅（大小写不敏感）且 `planId` 在套餐表内，且 `monthlyCredits` / `purchasedCredits` / `freeCredits` 齐全时，
+  才按 Form A 计算百分比：
+  `totalRemaining = max(monthly,0) + max(purchased,0) + max(free,0)`，
+  `totalPool = max(planMonthly, monthly) + max(0,purchased) + max(0,free)`，
+  `pct = min((totalPool - totalRemaining) / totalPool * 100, 100)`。
+  Form A 显示百分比、进度条与阈值着色，不显示趋势、预计耗尽或通知；
+  当订阅为 active 且 `currentPeriodEnd` 是有效的未来时间（`> now`）时，在月度额度行下显示与 5 小时 / 周同格式的
+  `月结时间 MM/dd HH:MM · 倒计时`。月度日期取 `subscriptions.currentPeriodEnd`，表示当前订阅周期/月结结束时刻，
+  不称为「重置时间」，因为真实响应无法可靠区分续期还是取消/到期，因此也不声称下一次一定重置；
+  5 小时 / 周仍使用「重置时间」。
+  `currentPeriodEnd` 缺失、无法解析、已过期或等于当前时间、订阅非 active 或订阅缺失时不显示月结时间，也不编造。
+  真实响应包含 `cancelAtPeriodEnd`、`cancelAt`、`canceledAt`（核对时观察到 `cancelAtPeriodEnd=false` 但 `cancelAt`/`canceledAt` 有值）；
+  取消状态不影响月结时间显示，仍按「active + 有效未来 `currentPeriodEnd`」门控。
+- 不满足 Form A（未知 `planId`、订阅缺失或非 active、任一字段缺失）时退回 Form B：
+  只显示一行中性的「月度余额」数值（`monthlyCredits`），不显示进度条、百分比、日期、预测、阈值着色、趋势或通知；
+  `monthlyCredits` 也缺失时不显示该行。
+- 5 小时 / 周都没有可展示窗口时只展示月度；全部缺失或解析失败时显示现有 `Command Code 不可用` 失败空态，不编造 `0%`
+  （只有接口明确返回有效 `used=0` 且 `cap>0` 的空闲窗口才展示 `0.0%`）。
+  未配置时显示中性未配置空态和「去设置…」，与 DeepSeek / Claude / Cursor 的入口一致。
+
+**套餐月度上限表**（credits，来自官方 CLI v1.96.2，不是接口下发字段；官方调整套餐时需要同步维护）：
+
+| planId | 月度上限 |
+|---|---|
+| `individual-go` | 10 |
+| `individual-go-v1` | 10 |
+| `individual-goat` | 70 |
+| `individual-pro` | 30 |
+| `individual-pro-v1` | 80 |
+| `individual-provider` | 15 |
+| `individual-max` | 150 |
+| `individual-ultra` | 300 |
+| `teams-pro` | 40 |
+
+维护风险：套餐表、接口路径、字段、认证头与错误体已用授权 Key 只读核对通过，但仍可能随上游实现变化；
+取消状态不影响月结时间显示，真实 Keychain / 真机 UI / 通知待真机验证；
+上游改套餐或改接口时需要同步更新本表与解析逻辑。
 
 ### Antigravity 额度
 
@@ -404,6 +505,12 @@ ChatGPT 订阅账号登录并直连官方（走本地代理/路由时额度字�
 
 登录已过期，或已经退出 claude.ai。重新从 Cookie 里复制 `sessionKey`。保存前会先验证，通过后覆盖原来那条。
 
+**显示 `Command Code · 未配置密钥` 或 `Command Code 不可用`**
+
+未配置时是中性空态，点「去设置…」进入设置配置引导或「凭据与充值」；API Key 获取路径是 `commandcode.ai` → `Studio` → `API Keys`。
+接口失败或全部额度缺失时显示 `Command Code 不可用` 和具体原因；401/403 表示 Key 无效或已失效，重新配置即可，失败不会覆盖原有 Key（请求已固定带 `User-Agent: Wane/0.4.1`，避免 urllib 默认 UA 被 Cloudflare 误判 403）。
+Command Code 默认关闭；配置验证通过后详情自动显示，若想显示在菜单栏，需要到设置 →「数据源」勾选 Command Code 的「菜单栏」并保存。
+
 **显示 `Claude 不可用 · 当前账号没有订阅额度数据`**
 
 请求成功了，但 5 小时、周额度和模型周额度都是空的。免费账号常见。这不是 0%。
@@ -499,7 +606,7 @@ bash native/build.sh
 
 **修改通知权限引导** → 改 `native/QuotaNotifier.swift`，然后 `bash native/build.sh`。
 
-**重新生成 README 预览图** → 改 `native/make_preview.swift`（只用完全合成的演示数据），在仓库根目录按该文件头的 `swiftc -O -D PREVIEW` 命令编译后运行，输出到 `docs/preview.png`。离屏渲染，不启动 App，也不创建真实菜单栏项。
+**重新生成 README 预览图** → 改 `native/make_preview.swift`（只用完全合成的演示数据），在仓库根目录按该文件头的 `swiftc -O -D PREVIEW` 命令编译后运行，输出到 `docs/preview.png`。加 `--commandcode-shots <目录>` 可额外输出 Command Code 的设置、引导、详情和菜单栏亮/暗截图。离屏渲染，不启动 App，也不创建真实菜单栏项。
 
 **重新生成图标** → 改 `native/make_icon.swift`（深色 squircle、白色月牙与光晕参数在文件里），然后在仓库根目录执行与「快速开始」相同的三步。`build.sh` 不会调用 `iconutil`，只拷贝已经生成的 `native/AppIcon.icns`：
 
@@ -517,6 +624,7 @@ rm -rf <项目目录>
 security delete-generic-password -s cursor-access-token   # 若配置过 Cursor token
 security delete-generic-password -s deepseek-api-key      # 若配置过 DeepSeek 密钥；改过 keychainService 时换成那个名字
 security delete-generic-password -s claude-session-key    # 若配置过 Claude sessionKey；改过 keychainService 时换成那个名字
+security delete-generic-password -s commandcode-api-key   # 若配置过 Command Code API Key；改过 keychainService 时换成那个名字
 # 并从登录项中移除 Wane（路径见上文「开机自启」）
 ```
 
@@ -527,7 +635,7 @@ security delete-generic-password -s claude-session-key    # 若配置过 Claude 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `ubuntu-latest` 和 `macos-latest` 两个 runner 上跑。`push` 到任意分支，以及目标为 `main` 的 `pull_request`，都会触发这两个任务。
 
 - `ubuntu-latest`：Python 编译检查（`py_compile`）、shell 语法检查（`bash -n`），以及 macOS 应用源文件和 `Info.plist` 的结构检查。
-- `macos-latest`：在干净检出上按「快速开始」先生成 `native/AppIcon.icns`，再执行 `bash native/build.sh` 真实编译并校验 `Wane.app`；随后运行全部 Swift 自测（`MenuDetailLayout`、`SettingsConfig`、`SettingsFormLayout`、`OnboardingGuide`、`TrendChartLayout`）和 `lib/release_check.py`、`lib/report.py`、`lib/notify.py` 的 Python 自测。
+- `macos-latest`：在干净检出上按「快速开始」先生成 `native/AppIcon.icns`，再执行 `bash native/build.sh` 真实编译并校验 `Wane.app`；随后运行全部 Swift 自测（`MenuDetailLayout`、`SettingsConfig`、`SettingsFormLayout`、`OnboardingGuide`、`TrendChartLayout`、`QuotaBarView`）和 `lib/release_check.py`、`lib/report.py`、`lib/notify.py` 的 Python 自测。
 
 打版本 tag 时另有一条流水线：[`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `macos-latest` 上执行 `bash native/package.sh`，把 zip 挂到同名 Release。它不替代上面的 CI 检查。
 
@@ -572,10 +680,10 @@ gh release upload v0.4.0 dist/Wane-0.4.0-macos.zip dist/Wane-0.4.0-macos.zip.sha
 Cursor 的额度接口（月度双池，以及 Grok Bot 周额度 `GetSandUsageStatus`）为**未公开的逆向接口**，可能随上游版本变更而失效；
 ChatGPT 的额度数据依赖 Codex CLI 的本地会话记录格式，同样可能随版本变更；
 Claude 的订阅用量来自 claude.ai 用量页的未公开接口（`/api/organizations/{uuid}/usage`），同样可能变更。它不是 Admin API，也不是预付费余额；
-DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。程序已对字段做容错处理，取不到时降级显示而非崩溃。
+DeepSeek 余额接口为官方公开接口。Antigravity 额度来自本机官方 `agy --print /usage`，每 5 分钟一次。Command Code 接口路径、字段、认证头与错误体已用授权 Key 只读核对通过（需固定自定义 User-Agent 避免 urllib 默认 UA 被 Cloudflare 403，无需 `orgId`/`whoami`），取消状态不影响月结时间显示，真实 Keychain / 真机 UI / 通知待真机验证；套餐月度上限表来自官方 CLI v1.96.2，需随官方调整维护。程序已对字段做容错处理，取不到时降级显示而非崩溃。
 
 ---
 
 ## 免责声明
 
-本项目为非官方的开源工具，与 **OpenAI**、**Anthropic**、**Cursor**、**DeepSeek**、**Google** 均无任何隶属、合作、赞助或背书关系。文中及应用界面提及的所有产品名称、服务名称与商标均归各自权利人所有，仅用于标识对应的数据来源。
+本项目为非官方的开源工具，与 **OpenAI**、**Anthropic**、**Cursor**、**DeepSeek**、**Google**、**Command Code** 均无任何隶属、合作、赞助或背书关系。文中及应用界面提及的所有产品名称、服务名称与商标均归各自权利人所有，仅用于标识对应的数据来源。

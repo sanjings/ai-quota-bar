@@ -43,7 +43,7 @@ private func locateScriptPath() -> String {
 }
 private let scriptPath = locateScriptPath()
 // App 统一 60s 调一次脚本；真正按 provider 分频在 Python 侧完成：
-// 网络类（Cursor/DeepSeek/Claude）靠 300s 缓存挡住不重复发请求，
+// 网络类（Cursor/DeepSeek/Claude/Command Code）靠 300s 缓存挡住不重复发请求，
 // 本地类（ChatGPT 扫 Codex 会话文件）20s TTL 必然过期、每次重读，成本≈0。
 // Antigravity 走 fetch 档：每 5 分钟跑一次官方 `agy --print /usage`。
 private let refreshSeconds: TimeInterval = 60
@@ -89,7 +89,7 @@ private struct MenuEntry: Decodable {
     /// 动作的附加参数：DeepSeek / Claude 的 Keychain 服务名
     /// （对应 config.json 里各自的 keychainService，改配置无需重编译）
     let service: String?
-    /// 「去设置…」对应的数据源 key（codex / claude / agy / cursor / deepseek）
+    /// 「去设置…」对应的数据源 key（codex / claude / agy / cursor / deepseek / commandcode）
     let source: String?
     let refresh: Bool?
     /// tab 停靠位（pt）：title 里的 \t 会吸附到这些位置，用于菜单多列对齐。
@@ -125,7 +125,7 @@ private struct Payload: Decodable {
     let alerts: [QuotaAlert]
     /// 设置里的总开关。旧脚本没这个字段时按打开处理。
     let notificationsEnabled: Bool
-    /// 各数据源显式凭据状态（claude / cursor / deepseek），不依赖菜单详情开关。
+    /// 各数据源显式凭据状态（claude / cursor / deepseek / commandcode），不依赖菜单详情开关。
     let credentials: [String: CredentialEntry]?
 
     private enum CodingKeys: String, CodingKey {
@@ -812,6 +812,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                     case .claude: spec = Self.claudeSpec
                     case .cursor: spec = Self.cursorSpec
                     case .deepseek: spec = Self.deepseekSpec
+                    case .commandcode: spec = Self.commandcodeSpec
                     }
                     done(self.configureCredential(spec, service: service))
                 },
@@ -828,7 +829,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         switch source {
         case .codex, .agy:
             return OnboardingGuide.Environment.configured(source) ? .configured : .missing
-        case .claude, .cursor, .deepseek:
+        case .claude, .cursor, .deepseek, .commandcode:
             return .missing
         }
     }
@@ -848,6 +849,8 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     private func setContent(_ content: QuotaBarContent) {
         barView.content = content
         statusItem.length = barView.intrinsicContentSize.width
+        // 宽度变化后立即对齐；不能只依赖后续 layout 回调（不一定再触发）。
+        barView.syncFrameToWindow()
     }
 
     private func setError() {
@@ -1050,6 +1053,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
 
     /// 一种可配置凭证的静态描述：各数据源只差文案、Keychain 服务名与校验参数
     private struct CredentialSpec {
+        let kind: SettingsFormLayout.CredentialKind
         let title: String
         let hint: String
         let placeholder: String
@@ -1060,6 +1064,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
     }
 
     private static let cursorSpec = CredentialSpec(
+        kind: .cursor,
         title: "配置 Cursor token",
         hint: """
         ① 在 Cursor 里按 ⌘⇧P 打开命令面板，输入 Toggle Developer Tools，回车
@@ -1079,6 +1084,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         noun: "token")
 
     private static let deepseekSpec = CredentialSpec(
+        kind: .deepseek,
         title: "配置 DeepSeek 密钥",
         hint: """
         在 https://platform.deepseek.com/api_keys 创建一个 API Key
@@ -1093,6 +1099,7 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         noun: "密钥")
 
     private static let claudeSpec = CredentialSpec(
+        kind: .claude,
         title: "配置 Claude 密钥",
         hint: """
         这是 claude.ai 的 sessionKey，不是 API Key，也不是 sk-ant-admin。
@@ -1107,6 +1114,22 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
         placeholder: "sk-ant-sid...",
         service: SettingsFormLayout.CredentialKind.claude.defaultService,
         verifyFlag: "--verify-claude-key",
+        noun: "密钥")
+
+    private static let commandcodeSpec = CredentialSpec(
+        kind: .commandcode,
+        title: "配置 Command Code 密钥",
+        hint: """
+        ① 浏览器打开 https://commandcode.ai 并登录
+        ② 进入 Studio → API Keys 创建 API Key
+        ③ 复制 API Key，粘贴到下面
+
+        只用于读取 Command Code 的 5 小时 / 周额度与月度额度或余额。
+        密钥只写入本机 Keychain，不保存明文，也不读取命令行登录文件。
+        """,
+        placeholder: "API Key",
+        service: SettingsFormLayout.CredentialKind.commandcode.defaultService,
+        verifyFlag: "--verify-commandcode-key",
         noun: "密钥")
 
     @objc private func configureCursorToken() {
@@ -1198,9 +1221,29 @@ final class QuotaBarApp: NSObject, NSApplicationDelegate {
                 showMessage("写入 Keychain 失败", writeError, style: .critical)
                 return false
             }
+            if spec.kind == .commandcode {
+                enableCommandCodeDetail()
+            }
             showMessage("配置成功", result.summary ?? "已保存。")
             refresh(manual: true)
             return true
+        }
+    }
+
+    /// 首次配置 Command Code 验证成功后自动打开详情，菜单栏仍保持默认关闭。
+    /// 只改 commandcode 段，保留其他字段与已有菜单开关。
+    private func enableCommandCodeDetail() {
+        guard let path = ConfigStore.configPath(besideScript: scriptPath) else { return }
+        do {
+            let root = try ConfigStore.load(from: path)
+            let section = ConfigStore.child("commandcode", in: root)
+            let menuOn = (section["menu"] as? NSNumber)?.boolValue ?? false
+            section["menu"] = NSNumber(value: menuOn)
+            section["detail"] = NSNumber(value: true)
+            section["enabled"] = NSNumber(value: true)
+            try ConfigStore.save(root, to: path)
+        } catch {
+            // 密钥已写入且校验通过；详情开关写入失败时保留原配置，下轮刷新照常。
         }
     }
 

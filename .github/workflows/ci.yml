@@ -102,6 +102,7 @@ jobs:
               Path("native/TrendChartLayout.swift"),
               Path("native/TrendChartLayoutSelfTest.swift"),
               Path("native/QuotaBarView.swift"),
+              Path("native/QuotaBarViewSelfTest.swift"),
               Path("native/UpdateCheck.swift"),
               Path("native/SettingsConfig.swift"),
               Path("native/SettingsConfigSelfTest.swift"),
@@ -140,6 +141,8 @@ jobs:
               sys.exit("native/build.sh must not compile SettingsFormLayoutSelfTest.swift")
           if "OnboardingGuideSelfTest.swift" in build:
               sys.exit("native/build.sh must not compile OnboardingGuideSelfTest.swift")
+          if "QuotaBarViewSelfTest.swift" in build:
+              sys.exit("native/build.sh must not compile QuotaBarViewSelfTest.swift")
 
           package = Path("native/package.sh").read_text(encoding="utf-8")
           for token in ("build.sh", "ditto", "quota.1m.sh", "release_check.py", "notify.py"):
@@ -214,6 +217,9 @@ jobs:
           swiftc -parse-as-library -o "$tmp/trend-chart-layout-test" \
             native/TrendChartLayout.swift native/TrendChartLayoutSelfTest.swift
           "$tmp/trend-chart-layout-test"
+          swiftc -parse-as-library -o "$tmp/quota-bar-view-test" \
+            native/QuotaBarView.swift native/QuotaBarViewSelfTest.swift
+          "$tmp/quota-bar-view-test"
 
       - name: Python self-tests
         run: |

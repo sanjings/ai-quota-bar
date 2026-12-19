@@ -52,17 +52,17 @@ extension SettingsFormLayout {
         }
 
         if primaryRows.compactMap(sourceID) != defaultSourceOrder {
-            throw SettingsFormLayoutTestFailure(description: "数据源开关应在首屏，默认顺序为 ChatGPT、Claude、Antigravity、Cursor、DeepSeek")
+            throw SettingsFormLayoutTestFailure(description: "数据源开关应在首屏，默认顺序为 ChatGPT、Claude、Antigravity、Cursor、DeepSeek、Command Code")
         }
         if normalizeSourceOrder(nil) != defaultSourceOrder {
             throw SettingsFormLayoutTestFailure(description: "没有保存顺序时应使用默认顺序")
         }
         if normalizeSourceOrder(["deepseek", "deepseek", "nope", "codex"]).map(\.rawValue)
-            != ["deepseek", "codex", "claude", "agy", "cursor"] {
+            != ["deepseek", "codex", "claude", "agy", "cursor", "commandcode"] {
             throw SettingsFormLayoutTestFailure(description: "顺序规范化应去重、丢掉未知项并补全")
         }
         if usagePanelOrder(normalizeSourceOrder(["cursor", "agy", "codex"])).map(\.rawValue)
-            != ["cursor", "codex", "claude", "deepseek"] {
+            != ["cursor", "codex", "claude", "deepseek", "commandcode"] {
             throw SettingsFormLayoutTestFailure(description: "用量面板顺序不应包含 Antigravity")
         }
         for source in SourceID.allCases where advancedRows.contains(.source(source)) {
@@ -72,7 +72,7 @@ extension SettingsFormLayout {
             where !primaryRows.contains(row) || advancedRows.contains(row) {
             throw SettingsFormLayoutTestFailure(description: "常用开关或阈值不在首屏：\(row)")
         }
-        for row in [Row.deepseekService, .claudeService, .cacheFetch, .cacheLocal, .configPath]
+        for row in [Row.deepseekService, .claudeService, .commandcodeService, .cacheFetch, .cacheLocal, .configPath]
             where primaryRows.contains(row) || !advancedRows.contains(row) {
             throw SettingsFormLayoutTestFailure(description: "钥匙串、缓存或配置路径不应出现在首屏：\(row)")
         }
@@ -87,12 +87,14 @@ extension SettingsFormLayout {
             throw SettingsFormLayoutTestFailure(description: "缺少「凭据与充值」分区")
         }
         if credSection.advanced
-            || credSection.rows != [.credential(.claude), .credential(.cursor), .credential(.deepseek), .credentialHelp] {
+            || credSection.rows != [.credential(.claude), .credential(.cursor), .credential(.deepseek),
+                                    .credential(.commandcode), .commandcodeHelp, .credentialHelp] {
             throw SettingsFormLayoutTestFailure(description: "「凭据与充值」行顺序或位置不对：\(credSection)")
         }
         if CredentialKind.claude.defaultService != "claude-session-key"
             || CredentialKind.cursor.defaultService != "cursor-access-token"
-            || CredentialKind.deepseek.defaultService != "deepseek-api-key" {
+            || CredentialKind.deepseek.defaultService != "deepseek-api-key"
+            || CredentialKind.commandcode.defaultService != "commandcode-api-key" {
             throw SettingsFormLayoutTestFailure(description: "凭据默认钥匙串服务名不对")
         }
         if CredentialStatus(wireValue: "configured") != .configured
@@ -112,11 +114,15 @@ extension SettingsFormLayout {
             || credentialButtonTitle(for: .cursor, status: .missing) != "配置 Token…"
             || credentialButtonTitle(for: .cursor, status: .configured) != "更换 Token…"
             || credentialButtonTitle(for: .deepseek, status: .missing) != "配置密钥…"
-            || credentialButtonTitle(for: .deepseek, status: .configured) != "更换密钥…" {
+            || credentialButtonTitle(for: .deepseek, status: .configured) != "更换密钥…"
+            || credentialButtonTitle(for: .commandcode, status: .missing) != "配置密钥…"
+            || credentialButtonTitle(for: .commandcode, status: .configured) != "更换密钥…"
+            || credentialButtonTitle(for: .commandcode, status: .invalid) != "更换密钥…" {
             throw SettingsFormLayoutTestFailure(description: "凭据按钮文案不对")
         }
         if fieldLabel(for: .deepseekService) != "DeepSeek 钥匙串服务名"
             || fieldLabel(for: .claudeService) != "Claude 钥匙串服务名"
+            || fieldLabel(for: .commandcodeService) != "Command Code 钥匙串服务名"
             || fieldLabel(for: .cacheFetch) != "网络缓存（秒）"
             || fieldLabel(for: .cacheLocal) != "本地缓存（秒）"
             || fieldLabel(for: .configPath) != "配置文件" {
@@ -127,14 +133,16 @@ extension SettingsFormLayout {
     private static func expectCopy() throws {
         let expectedNotification = "达到预警、危险，或余额低于阈值时各提醒一次。同一重置周期不重复。关掉后不再发送。"
         let expectedCredential = "密钥仅写入本机钥匙串，不保存在配置文件中；更换后会立即校验并刷新，无需点击「应用」。"
+        let expectedCommandcode = "API Key 获取路径：commandcode.ai → Studio → API Keys。只存本机钥匙串，不读取命令行登录文件。"
         let expectedUpdate = "默认只在菜单提示，点一下打开 Release 页面。勾选并保存后，确认过才会安装，配置和缓存会保留。"
         let expectedSave = "「应用」写入后不关窗口，下一轮刷新生效。「保存并关闭」成功后才关闭。直接关掉不会保存。"
         let expectedAdvanced = "服务名要和钥匙串条目一致。网络缓存最低 60 秒，一般不用改。"
         if notificationHelp != expectedNotification || credentialHelp != expectedCredential
+            || commandcodeHelp != expectedCommandcode
             || updateHelp != expectedUpdate || saveHelp != expectedSave || advancedHint != expectedAdvanced {
             throw SettingsFormLayoutTestFailure(description: "说明文案应是短句")
         }
-        for text in [notificationHelp, credentialHelp, updateHelp, saveHelp, advancedHint] {
+        for text in [notificationHelp, credentialHelp, commandcodeHelp, updateHelp, saveHelp, advancedHint] {
             if text.contains("/") || text.contains("~") || text.count > 80 {
                 throw SettingsFormLayoutTestFailure(description: "说明里不该出现完整路径，也应保持短句：\(text)")
             }

@@ -149,6 +149,14 @@ final class QuotaBarView: NSView {
 
     // MARK: - 视图尺寸跟随窗口
 
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        // statusItem.length 更新时按钮会变宽，但布局回调不一定再次触发；
+        // 让宽度跟随按钮（点击命中受按钮 bounds 限制）。
+        autoresizingMask = [.width]
+        syncFrameToWindow()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         syncFrameToWindow()
@@ -159,14 +167,19 @@ final class QuotaBarView: NSView {
         syncFrameToWindow()
     }
 
-    /// 视图扩到整个状态栏项窗口：系统给的按钮只有 22pt 老公约高度且
+    /// 视图高度扩到整个状态栏项窗口：系统给的按钮只有 22pt 老公约高度且
     /// 贴在窗口底边，而窗口本身是新菜单栏高度（33pt）。AppKit 默认
-    /// 不裁剪子视图，绘制与点击可以延伸到按钮之外的窗口区域。
-    private func syncFrameToWindow() {
+    /// 不裁剪子视图，绘制可以延伸到按钮之外的窗口区域。
+    /// 点击命中受按钮 bounds 限制，所以宽度从窗口左缘对齐到按钮右缘；
+    /// 不用窗口宽度，避免窗口先变宽、按钮后变宽时把宽度重复放大。
+    func syncFrameToWindow() {
         guard let window, let button = superview, window.frame.height > 0 else { return }
         let target = NSRect(x: -button.frame.origin.x, y: -button.frame.origin.y,
-                            width: window.frame.width, height: window.frame.height)
-        if frame != target { frame = target }
+                            width: button.frame.maxX, height: window.frame.height)
+        if frame != target {
+            frame = target
+            needsDisplay = true
+        }
     }
 
     // MARK: - 事件与外观

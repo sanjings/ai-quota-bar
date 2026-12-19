@@ -8,6 +8,7 @@
 //     native/SettingsWindow.swift native/QuotaNotifier.swift native/make_preview.swift \
 //     -framework Cocoa -framework UserNotifications \
 //     && /tmp/make_preview docs/preview.png
+//   /tmp/make_preview --commandcode-shots /path/to/out
 //
 // 只使用完全合成的演示数据，不运行 App、不创建状态栏项，也不读取真实额度、
 // 账号、配置或钥匙串。画面由 App 现有的 Swift 视图与菜单构建逻辑离屏绘制。
@@ -297,8 +298,459 @@ private func drawSystemRow(
         y: rowY + (rowHeight - size.height) / 2))
 }
 
+
+/// Command Code 功能截图：全部离屏渲染，只用合成配置/数值，不读取真实 Key。
+private enum CommandCodeShots {
+    static func run(outputDir: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let dir = URL(fileURLWithPath: outputDir, isDirectory: true)
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let modes: [(String, NSAppearance)] = [
+            ("light", NSAppearance(named: .aqua)!),
+            ("dark", NSAppearance(named: .darkAqua)!),
+        ]
+        for (name, appearance) in modes {
+            app.appearance = appearance
+            appearance.performAsCurrentDrawingAppearance {
+                renderSettings(
+                    appearance: appearance,
+                    guideFocus: nil,
+                    outputURL: dir.appendingPathComponent("settings-\(name).png"))
+                renderSettings(
+                    appearance: appearance,
+                    guideFocus: .commandcode,
+                    outputURL: dir.appendingPathComponent("onboarding-\(name).png"))
+                renderDetail(
+                    appearance: appearance,
+                    outputURL: dir.appendingPathComponent("detail-\(name).png"))
+                renderMenuBar(
+                    appearance: appearance,
+                    outputURL: dir.appendingPathComponent("menubar-\(name).png"))
+            }
+        }
+        print("commandcode shots written: \(dir.path)")
+    }
+
+    private static func writeSyntheticConfig(configured: Bool = true) -> (file: URL, dir: URL) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("wane-preview-\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let config: [String: Any] = [
+            "cursor": ["enabled": true, "menu": true, "detail": true],
+            "codex": ["enabled": true, "menu": true, "detail": true],
+            "claude": [
+                "enabled": true, "menu": true, "detail": true,
+                "keychainService": "claude-session-key",
+            ],
+            "agy": ["enabled": false, "menu": false, "detail": false],
+            "deepseek": [
+                "enabled": true, "menu": true, "detail": true,
+                "keychainService": "deepseek-api-key",
+                "lowBalanceThreshold": 20.0,
+            ],
+            "commandcode": [
+                "enabled": configured, "menu": false, "detail": configured,
+                "keychainService": "commandcode-api-key",
+            ],
+            "display": [
+                "showBars": true,
+                "barWidth": 8,
+                "sourceOrder": ["codex", "claude", "agy", "cursor", "deepseek", "commandcode"],
+            ],
+            "thresholds": ["warn": 50.0, "danger": 80.0],
+            "notifications": ["enabled": true],
+        ]
+        let file = dir.appendingPathComponent("config.json")
+        let data = try! JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
+        try! data.write(to: file)
+        return (file, dir)
+    }
+
+    private static func renderSettings(
+        appearance: NSAppearance,
+        guideFocus: OnboardingGuide.Source?,
+        outputURL: URL
+    ) {
+        let config = writeSyntheticConfig(configured: guideFocus == nil)
+        defer { try? FileManager.default.removeItem(at: config.dir) }
+        let statuses: [SettingsFormLayout.CredentialKind: SettingsFormLayout.CredentialStatus] = [
+            .claude: .configured,
+            .cursor: .configured,
+            .deepseek: .configured,
+            .commandcode: guideFocus == nil ? .configured : .missing,
+        ]
+        let controller = SettingsWindowController.preview(
+            configPath: config.file.path,
+            guideFocus: guideFocus,
+            credentialStatuses: statuses)
+        guard let view = controller.window?.contentView else {
+            fatalError("设置窗口离屏视图创建失败")
+        }
+        view.appearance = appearance
+        view.layoutSubtreeIfNeeded()
+        guard let rep = renderHierarchy(view, appearance: appearance) else {
+            fatalError("设置窗口离屏渲染失败")
+        }
+        writePNG(rep, to: outputURL)
+    }
+
+    /// 把真实 NSView 层级（设置窗、引导卡）按 2x 画进位图。
+    private static func renderHierarchy(_ view: NSView, appearance: NSAppearance) -> NSBitmapImageRep? {
+        let size = view.bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let pixelWidth = Int(ceil(size.width * scale))
+        let pixelHeight = Int(ceil(size.height * scale))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0)
+        else { return nil }
+        rep.size = size
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            view.appearance = appearance
+            NSColor.windowBackgroundColor.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            view.cacheDisplay(in: view.bounds, to: rep)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    private static func commandCodeDetailPayload() -> [String: Any] {
+        let menu: [[String: Any]] = [
+            sectionTitle("Command Code"),
+            metricRow("5小时额度", 0.0, tone: "ok"),
+            metricRow("周额度", 27.8, tone: "ok"),
+            note("\t重置时间  12/22 09:00 · 3 天 19 小时"),
+            metricRow("月度额度", 16.7, tone: "ok"),
+            note("\t月结时间  01/08 00:00 · 20 天 14 小时"),
+            separator(),
+            [
+                "kind": "item",
+                "refresh": true,
+                "segments": [
+                    segment("上次更新 09:41:00", tone: "secondary"),
+                    segment(" · 手动刷新"),
+                ],
+            ],
+        ]
+        return [
+            "stale": false,
+            "columns": [Any](),
+            "menu": menu,
+            "alerts": [Any](),
+            "notificationsEnabled": true,
+        ]
+    }
+
+    private enum PanelRow {
+        case separator
+        case view(NSView)
+        case title(NSAttributedString)
+        case system(title: String, symbol: String)
+    }
+
+    private struct PanelRowInfo {
+        let row: PanelRow
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private static func renderDetail(appearance: NSAppearance, outputURL: URL) {
+        let payload = commandCodeDetailPayload()
+        let data = try! JSONSerialization.data(withJSONObject: payload, options: [])
+        let json = String(data: data, encoding: .utf8)!
+        let target = QuotaBarApp()
+        guard let menu = QuotaBarApp.previewMenu(payloadJSON: json, target: target) else {
+            fatalError("Command Code 合成 payload 无法构建菜单")
+        }
+        var rows: [PanelRowInfo] = []
+        for item in menu.items {
+            if item.isSeparatorItem {
+                rows.append(PanelRowInfo(row: .separator, width: 0, height: 10))
+            } else if let view = item.view {
+                rows.append(PanelRowInfo(
+                    row: .view(view),
+                    width: ceil(view.frame.width),
+                    height: ceil(view.frame.height)))
+            } else {
+                let mutable = NSMutableAttributedString(
+                    attributedString: item.attributedTitle ?? NSAttributedString())
+                let fallback = NSColor.labelColor
+                mutable.enumerateAttribute(
+                    .foregroundColor,
+                    in: NSRange(location: 0, length: mutable.length)
+                ) { value, range, _ in
+                    if value == nil {
+                        mutable.addAttribute(.foregroundColor, value: fallback, range: range)
+                    }
+                }
+                rows.append(PanelRowInfo(row: .title(mutable), width: 0, height: 22))
+            }
+        }
+        let footerHeight: CGFloat = 22
+        rows.append(PanelRowInfo(row: .separator, width: 0, height: 10))
+        rows.append(PanelRowInfo(
+            row: .system(title: "用量面板", symbol: "chart.bar"),
+            width: 0, height: footerHeight))
+        rows.append(PanelRowInfo(
+            row: .system(title: "设置 Settings", symbol: "gearshape"),
+            width: 0, height: footerHeight))
+
+        let maxRowWidth = rows.map(\.width).max() ?? 320
+        let panelInset: CGFloat = 4
+        let panelWidth = maxRowWidth + panelInset * 2
+        let panelTopPadding: CGFloat = 6
+        let panelBottomPadding: CGFloat = 7
+        let rowsHeight = rows.reduce(CGFloat(0)) { $0 + $1.height }
+        let panelHeight = rowsHeight + panelTopPadding + panelBottomPadding
+        let logicalWidth = panelWidth + 48
+        let logicalHeight = panelHeight + 48
+        let pixelWidth = Int(round(logicalWidth * scale))
+        let pixelHeight = Int(round(logicalHeight * scale))
+        let (rep, context) = makeBitmap(width: pixelWidth, height: pixelHeight)
+        rep.size = NSSize(width: logicalWidth, height: logicalHeight)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            if isDark {
+                let gradient = NSGradient(colors: [hex(0x24364F), hex(0x101621)])!
+                gradient.draw(
+                    in: NSRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight),
+                    angle: -62)
+            } else {
+                let gradient = NSGradient(colors: [hex(0xEEF3FA), hex(0xDCE6F3)])!
+                gradient.draw(
+                    in: NSRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight),
+                    angle: -62)
+            }
+            let panelX: CGFloat = 24
+            let panelY: CGFloat = 24
+            let panelPath = NSBezierPath(
+                roundedRect: NSRect(x: panelX, y: panelY, width: panelWidth, height: panelHeight),
+                xRadius: 12,
+                yRadius: 12)
+            let shadow = NSShadow()
+            shadow.shadowOffset = NSSize(width: 0, height: -10)
+            shadow.shadowBlurRadius = 24
+            shadow.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.45 : 0.22)
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            (isDark
+                ? NSColor.black.withAlphaComponent(0.55)
+                : NSColor.black.withAlphaComponent(0.18)).setFill()
+            panelPath.fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            if isDark {
+                let fill = NSGradient(
+                    starting: hex(0x2B2E36, alpha: 0.96),
+                    ending: hex(0x1B1D23, alpha: 0.97))!
+                fill.draw(in: panelPath, angle: -90)
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+            } else {
+                let fill = NSGradient(
+                    starting: hex(0xFFFFFF, alpha: 0.98),
+                    ending: hex(0xF5F6F8, alpha: 0.98))!
+                fill.draw(in: panelPath, angle: -90)
+                NSColor.black.withAlphaComponent(0.12).setStroke()
+            }
+            panelPath.lineWidth = 1
+            panelPath.stroke()
+
+            NSGraphicsContext.saveGraphicsState()
+            panelPath.addClip()
+            var cursorY = panelY + panelHeight - panelTopPadding
+            for info in rows {
+                let rowY = cursorY - info.height
+                switch info.row {
+                case .separator:
+                    let lineY = rowY + info.height / 2
+                    let line = NSBezierPath()
+                    line.move(to: NSPoint(x: panelX + 12, y: lineY))
+                    line.line(to: NSPoint(x: panelX + panelWidth - 12, y: lineY))
+                    line.lineWidth = 1
+                    (isDark
+                        ? NSColor.white.withAlphaComponent(0.12)
+                        : NSColor.black.withAlphaComponent(0.12)).setStroke()
+                    line.stroke()
+                case .view(let view):
+                    if let image = renderView(view, dark: appearance) {
+                        let destination = NSRect(
+                            x: panelX + panelInset,
+                            y: rowY,
+                            width: ceil(view.frame.width),
+                            height: ceil(view.frame.height))
+                        image.draw(
+                            in: destination,
+                            from: .zero,
+                            operation: .sourceOver,
+                            fraction: 1,
+                            respectFlipped: false,
+                            hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                    }
+                case .title(let attrs):
+                    drawAttributedTitle(
+                        attrs,
+                        x: panelX + panelInset + leadingInset,
+                        rowY: rowY,
+                        rowHeight: info.height)
+                case .system(let title, let symbol):
+                    drawSystemRow(
+                        title: title,
+                        symbol: symbol,
+                        panelX: panelX,
+                        rowY: rowY,
+                        rowHeight: info.height,
+                        tint: NSColor.labelColor)
+                }
+                cursorY = rowY
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        writePNG(rep, to: outputURL)
+    }
+
+    private static func renderMenuBar(appearance: NSAppearance, outputURL: URL) {
+        let thinSpace = "\u{200A}"
+        let columns: [QuotaColumn] = [
+            QuotaColumn(label: "ChatGPT", value: "42%\(thinSpace)/\(thinSpace)18%"),
+            QuotaColumn(label: "Claude", value: "28%\(thinSpace)/\(thinSpace)46%"),
+            QuotaColumn(label: "Cursor", value: "61%\(thinSpace)/\(thinSpace)24%"),
+            QuotaColumn(label: "DeepSeek", value: "¥88.60"),
+            QuotaColumn(label: "CommandCode", value: "0%\(thinSpace)/\(thinSpace)28%"),
+        ]
+        let barView = QuotaBarView()
+        barView.content = .columns(columns)
+        let barHeight: CGFloat = 33
+        barView.frame = NSRect(x: 0, y: 0, width: 720, height: barHeight)
+        let barWidth = ceil(barView.intrinsicContentSize.width)
+        barView.frame = NSRect(x: 0, y: 0, width: barWidth, height: barHeight)
+        guard let barImage = renderView(barView, dark: appearance) else {
+            fatalError("Command Code 菜单栏视图渲染失败")
+        }
+
+        let logicalWidth = barWidth + 110
+        let menuBarHeight: CGFloat = 34
+        let logicalHeight: CGFloat = 34
+        let pixelWidth = Int(round(logicalWidth * scale))
+        let pixelHeight = Int(round(logicalHeight * scale))
+        let (rep, context) = makeBitmap(width: pixelWidth, height: pixelHeight)
+        rep.size = NSSize(width: logicalWidth, height: logicalHeight)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            if isDark {
+                let gradient = NSGradient(colors: [hex(0x24364F), hex(0x101621)])!
+                gradient.draw(
+                    in: NSRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight),
+                    angle: -62)
+                hex(0x0A0D14, alpha: 0.42).setFill()
+                NSRect(x: 0, y: 0, width: logicalWidth, height: menuBarHeight).fill()
+                NSColor.white.withAlphaComponent(0.14).setFill()
+            } else {
+                let gradient = NSGradient(colors: [hex(0xE8EEF7), hex(0xD9E4F2)])!
+                gradient.draw(
+                    in: NSRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight),
+                    angle: -62)
+                NSColor.white.withAlphaComponent(0.72).setFill()
+                NSRect(x: 0, y: 0, width: logicalWidth, height: menuBarHeight).fill()
+                NSColor.black.withAlphaComponent(0.10).setFill()
+            }
+            NSRect(x: 0, y: menuBarHeight - 1, width: logicalWidth, height: 1).fill()
+
+            let clockText = NSAttributedString(
+                string: "09:41",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                    .foregroundColor: isDark
+                        ? NSColor.white.withAlphaComponent(0.92)
+                        : NSColor.black.withAlphaComponent(0.85),
+                ])
+            let clockSize = clockText.size()
+            let clockX = logicalWidth - 16 - clockSize.width
+            let symbolTint = isDark
+                ? NSColor.white.withAlphaComponent(0.88)
+                : NSColor.black.withAlphaComponent(0.80)
+            let wifiConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [symbolTint]))
+            let wifiImage = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)?
+                .withSymbolConfiguration(wifiConfig)
+            let wifiSize = wifiImage?.size ?? .zero
+            let wifiX = clockX - 24 - wifiSize.width
+            let barViewX = wifiX - 16 - barWidth
+            let barViewY = (menuBarHeight - barHeight) / 2
+
+            let highlightRect = NSRect(
+                x: barViewX - 8,
+                y: (menuBarHeight - (menuBarHeight - 6)) / 2,
+                width: barWidth + 16,
+                height: menuBarHeight - 6)
+            let highlightPath = NSBezierPath(
+                roundedRect: highlightRect,
+                xRadius: 7,
+                yRadius: 7)
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.15)
+                : NSColor.black.withAlphaComponent(0.07)).setFill()
+            highlightPath.fill()
+
+            barImage.draw(
+                in: NSRect(x: barViewX, y: barViewY, width: barWidth, height: barHeight),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: false,
+                hints: [.interpolation: NSImageInterpolation.high.rawValue])
+
+            clockText.draw(at: NSPoint(
+                x: clockX,
+                y: (menuBarHeight - clockSize.height) / 2))
+
+            if let wifi = wifiImage {
+                wifi.draw(in: NSRect(
+                    x: wifiX,
+                    y: (menuBarHeight - wifiSize.height) / 2,
+                    width: wifiSize.width,
+                    height: wifiSize.height))
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        writePNG(rep, to: outputURL)
+    }
+
+    private static func writePNG(_ rep: NSBitmapImageRep, to url: URL) {
+        let png = rep.representation(using: .png, properties: [:])!
+        try! png.write(to: url)
+        print("written: \(url.path) (\(rep.pixelsWide)x\(rep.pixelsHigh))")
+    }
+}
+
 enum PreviewMain {
     static func run() {
+        if CommandLine.arguments.count >= 3,
+           CommandLine.arguments[1] == "--commandcode-shots" {
+            CommandCodeShots.run(outputDir: CommandLine.arguments[2])
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         guard let dark = NSAppearance(named: .darkAqua) else {

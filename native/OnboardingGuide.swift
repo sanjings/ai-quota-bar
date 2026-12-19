@@ -13,6 +13,7 @@ enum OnboardingGuide {
         case agy
         case cursor
         case deepseek
+        case commandcode
 
         var title: String {
             switch self {
@@ -21,6 +22,7 @@ enum OnboardingGuide {
             case .agy: return "Antigravity"
             case .cursor: return "Cursor / Grok Bot"
             case .deepseek: return "DeepSeek"
+            case .commandcode: return "Command Code"
             }
         }
 
@@ -37,6 +39,8 @@ enum OnboardingGuide {
                 return "在菜单栏显示 Cursor Models / Others 双池额度；同一 token 还用于 Grok Bot 的独立周额度。"
             case .deepseek:
                 return "在菜单栏显示 DeepSeek 账户余额与充值 / 赠金拆分。"
+            case .commandcode:
+                return "查看 Command Code 的 5 小时与周额度，详情里还有月度额度或余额；菜单栏默认不显示。"
             }
         }
 
@@ -53,6 +57,8 @@ enum OnboardingGuide {
                 return "在 Cursor 按 ⌘⇧P 打开命令面板，运行 Toggle Developer Tools；在 Network 里找一次请求的 Authorization: Bearer token（约 2 个月过期）。"
             case .deepseek:
                 return "在 platform.deepseek.com 创建一个 API Key（以 sk- 开头）。"
+            case .commandcode:
+                return "登录 commandcode.ai，进入 Studio → API Keys 创建 API Key。在配置弹窗里粘贴；程序不会读取命令行登录文件。"
             }
         }
 
@@ -69,6 +75,8 @@ enum OnboardingGuide {
                 return "填入后点「配置并立即验证」：先向 Cursor 校验，通过才写入本机钥匙串并刷新；失败不会覆盖已有 token。"
             case .deepseek:
                 return "填入后点「配置并立即验证」：确认 Key 有效后写入本机钥匙串并刷新；失败不会覆盖已有密钥。"
+            case .commandcode:
+                return "填入后点「配置并立即验证」：先向 Command Code 校验，通过才写入本机钥匙串并刷新；失败不会覆盖已有密钥。验证成功后详情自动显示，菜单栏保持默认关闭。"
             }
         }
 
@@ -78,6 +86,7 @@ enum OnboardingGuide {
             case .claude: return .claude
             case .cursor: return .cursor
             case .deepseek: return .deepseek
+            case .commandcode: return .commandcode
             case .codex, .agy: return nil
             }
         }
@@ -230,7 +239,7 @@ enum OnboardingGuide {
                 return codexConfigured(home: home)
             case .agy:
                 return agyExecutable(searchPaths: agyPaths ?? agySearchPaths(home: home)) != nil
-            case .claude, .cursor, .deepseek:
+            case .claude, .cursor, .deepseek, .commandcode:
                 return false
             }
         }

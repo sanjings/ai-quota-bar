@@ -27,6 +27,12 @@
     "keychainService": "deepseek-api-key",
     "lowBalanceThreshold": 20.0
   },
+  "commandcode": {
+    "enabled": false,
+    "menu": false,
+    "detail": false,
+    "keychainService": "commandcode-api-key"
+  },
   "display": {
     "cacheSeconds": {
       "fetch": 300,
@@ -34,7 +40,7 @@
     },
     "showBars": true,
     "barWidth": 8,
-    "sourceOrder": ["codex", "claude", "agy", "cursor", "deepseek"]
+    "sourceOrder": ["codex", "claude", "agy", "cursor", "deepseek", "commandcode"]
   },
   "thresholds": {
     "warn": 50.0,

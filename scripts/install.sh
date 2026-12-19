@@ -7,7 +7,7 @@
 #
 # 选项（也可用对应环境变量）：
 #   --install-dir DIR   安装目录，默认 ~/Applications/Wane（WANE_INSTALL_DIR）
-#   --version VERSION   指定正式版本，如 0.4.0 或 v0.4.0；默认最新正式 Release（WANE_VERSION）
+#   --version VERSION   指定正式版本，如 0.4.1 或 v0.4.1；默认最新正式 Release（WANE_VERSION）
 #   --zip FILE          使用本地 zip（默认配合同名 .sha256，离线/排查用）（WANE_ZIP）
 #   --sha256 FILE       指定本地校验文件，默认 <zip>.sha256（WANE_SHA256）
 #   --no-open           安装后不自动打开 Wane.app（WANE_NO_OPEN=1）
@@ -52,7 +52,7 @@ Wane.app。重复安装或升级会替换程序文件，保留同目录的 confi
 
 选项：
   --install-dir DIR   安装目录，默认 ~/Applications/Wane
-  --version VERSION   指定正式版本，如 0.4.0 或 v0.4.0；默认最新正式 Release
+  --version VERSION   指定正式版本，如 0.4.1 或 v0.4.1；默认最新正式 Release
   --zip FILE          使用本地 zip（默认校验文件为 FILE.sha256）
   --sha256 FILE       指定本地校验文件，配合 --zip 使用
   --no-open           安装后不自动打开 Wane.app
